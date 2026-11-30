@@ -9,7 +9,9 @@ internal sealed class TimelineBar : Control
     private double? end;
     private double left;
     private double right;
+    private (double Left, double Right)? highlightedWindow;
     private bool? editingStart;
+    private bool dragging;
 
     public TimelineBar(bool draggableBounds)
     {
@@ -28,28 +30,33 @@ internal sealed class TimelineBar : Control
     {
         duration = length;
         position = 0;
-        Zoom(null);
+        CenterOn(0, duration);
     }
 
-    public void Zoom(double? span)
+    public (double Left, double Right) Window => (left, right);
+    public bool IsDragging => dragging;
+
+    public void CenterOn(double time, double span)
     {
-        double width = Math.Min(span ?? duration, duration);
-        left = Math.Clamp(position - width / 2, 0, duration - width);
+        double width = Math.Min(span, duration);
+        left = Math.Clamp(time - width / 2, 0, duration - width);
         right = left + width;
         Invalidate();
     }
 
-    public void UpdateTimes(double time, double? from, double? to)
+    public void UpdateTimes(double time, double? from, double? to,
+        (double Left, double Right)? window = null)
     {
         position = time;
         start = from;
         end = to;
+        highlightedWindow = window;
         Invalidate();
     }
 
     private float X(double time) => (float)((time - left) / (right - left) * Math.Max(1, Width - 1));
     private double TimeAt(int x) => Math.Clamp(left + (right - left) * x / Math.Max(1, Width - 1), 0, duration);
-    private bool VisibleTime(double time) => time >= left && time <= right;
+    public bool ContainsTime(double time) => time >= left && time <= right;
 
     protected override void OnPaint(PaintEventArgs args)
     {
@@ -61,6 +68,12 @@ internal sealed class TimelineBar : Control
         using var rangeBrush = new SolidBrush(Color.FromArgb(46, 115, 79));
         using var handlePen = new Pen(Color.FromArgb(144, 228, 178), 3);
         using var cursorPen = new Pen(Color.FromArgb(255, 202, 108), 2);
+        if (highlightedWindow is { } window && window.Right - window.Left < right - left)
+        {
+            using var windowBrush = new SolidBrush(Color.FromArgb(77, 108, 158));
+            float width = X(window.Right) - X(window.Left);
+            g.FillRectangle(windowBrush, X(window.Left), 3, Math.Max(2, width), Height - 21);
+        }
         if (start is double a && end is double b && b > a && b >= left && a <= right)
         {
             float x1 = X(Math.Max(a, left));
@@ -71,15 +84,16 @@ internal sealed class TimelineBar : Control
         {
             foreach (var time in new[] { start, end })
             {
-                if (time is double value && VisibleTime(value))
+                if (time is double value && ContainsTime(value))
                     g.DrawLine(handlePen, X(value), 3, X(value), Height - 19);
             }
         }
-        if (VisibleTime(position))
+        if (ContainsTime(position))
             g.DrawLine(cursorPen, X(position), 2, X(position), Height - 18);
 
         var labels = new Rectangle(4, Height - 18, Math.Max(1, Width - 8), 17);
         TextRenderer.DrawText(g, VideoTools.Stamp(left), Font, labels, ForeColor, TextFormatFlags.Left);
+        TextRenderer.DrawText(g, Text, Font, labels, ForeColor, TextFormatFlags.HorizontalCenter);
         TextRenderer.DrawText(g, VideoTools.Stamp(right), Font, labels, ForeColor, TextFormatFlags.Right);
     }
 
@@ -89,13 +103,16 @@ internal sealed class TimelineBar : Control
         if (e.Button != MouseButtons.Left || right <= left)
             return;
         Focus();
+        dragging = true;
         Capture = true;
         editingStart = null;
         if (draggableBounds)
         {
-            if (start is double a && VisibleTime(a) && Math.Abs(X(a) - e.X) <= 7)
+            float startDistance = start is double a && ContainsTime(a) ? Math.Abs(X(a) - e.X) : float.PositiveInfinity;
+            float endDistance = end is double b && ContainsTime(b) ? Math.Abs(X(b) - e.X) : float.PositiveInfinity;
+            if (startDistance <= 7 && startDistance <= endDistance)
                 editingStart = true;
-            else if (end is double b && VisibleTime(b) && Math.Abs(X(b) - e.X) <= 7)
+            else if (endDistance <= 7)
                 editingStart = false;
         }
         if (editingStart is null)
@@ -105,16 +122,17 @@ internal sealed class TimelineBar : Control
     protected override void OnMouseMove(MouseEventArgs e)
     {
         base.OnMouseMove(e);
-        if (Capture)
+        if (dragging)
             Drag(e.X, false);
     }
 
     protected override void OnMouseUp(MouseEventArgs e)
     {
         base.OnMouseUp(e);
-        if (e.Button == MouseButtons.Left && Capture)
+        if (e.Button == MouseButtons.Left && dragging)
         {
             Drag(e.X, true);
+            dragging = false;
             Capture = false;
             editingStart = null;
         }
@@ -123,8 +141,13 @@ internal sealed class TimelineBar : Control
     protected override void OnMouseCaptureChanged(EventArgs e)
     {
         base.OnMouseCaptureChanged(e);
-        if (!Capture && MouseButtons != MouseButtons.None && editingStart is null)
-            PositionChanged?.Invoke(position, true);
+        if (!Capture && dragging)
+        {
+            dragging = false;
+            if (editingStart is null)
+                PositionChanged?.Invoke(position, true);
+            editingStart = null;
+        }
     }
 
     private void Drag(int x, bool final)

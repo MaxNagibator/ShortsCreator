@@ -1,24 +1,23 @@
-using System.ComponentModel;
-using System.Diagnostics;
+﻿using System.ComponentModel;
 
 namespace ShortsEditor;
 
 public static class EditorApp
 {
-    public static void Run(bool timeline)
+    public static void Run()
     {
         Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
-        Application.Run(new EditorForm(timeline));
+        Application.Run(new EditorForm());
     }
 }
 
-internal sealed class EditorForm : Form
+internal sealed partial class EditorForm : Form
 {
-    private readonly bool timeline;
     private readonly Panel video = new() { Dock = DockStyle.Fill, BackColor = Color.FromArgb(19, 22, 28) };
-    private readonly TimelineBar strip;
+    private readonly TimelineBar overview = new(draggableBounds: false) { Dock = DockStyle.Fill, Text = "Вся запись" };
+    private readonly TimelineBar detail = new(draggableBounds: true) { Dock = DockStyle.Fill, Text = "Точная нарезка" };
     private readonly Label clock = new() { AutoSize = true, Text = "00:00:00.000" };
     private readonly ToolStripStatusLabel status = new("Откройте запись");
     private readonly TextBox jump = new() { Width = 105 };
@@ -26,11 +25,7 @@ internal sealed class EditorForm : Form
     private readonly TextBox end = new() { Width = 105, Text = VideoTools.Stamp(0) };
     private readonly TextBox caption = new() { Dock = DockStyle.Top };
     private readonly TextBox[] regions = VideoTools.Preset.Select(_ => new TextBox { Width = 145 }).ToArray();
-    private readonly PictureBox preview = new() { Dock = DockStyle.Fill, SizeMode = PictureBoxSizeMode.Zoom,
-        BackColor = Color.FromArgb(19, 22, 28) };
-    private readonly ListBox queue = new() { Dock = DockStyle.Fill };
-    private readonly TabControl tabs = new() { Dock = DockStyle.Fill };
-    private readonly TabPage previewTab = new("Кадр 9:16");
+    private readonly LayoutPreview preview = new() { Dock = DockStyle.Fill };
     private readonly System.Windows.Forms.Timer timer = new() { Interval = 70 };
     private readonly CancellationTokenSource lifetime = new();
     private VlcPlayer? player;
@@ -39,14 +34,18 @@ internal sealed class EditorForm : Form
     private double? stopAt;
     private double? deferredSeek;
     private bool scrubbing;
+    private double detailSpan = 60;
     private long seekUntil;
     private bool busy;
+    private Rectangle[] layout = VideoTools.DefaultLayout();
+    private Clip? previewedClip;
 
-    public EditorForm(bool timeline)
+    public EditorForm() : this(new SceneStore(SceneStore.DefaultPath)) { }
+
+    internal EditorForm(SceneStore sceneStore)
     {
-        this.timeline = timeline;
-        strip = new TimelineBar(timeline) { Dock = DockStyle.Fill };
-        Text = timeline ? "Шортсы · Таймлайн" : "Шортсы · Студия";
+        this.sceneStore = sceneStore;
+        Text = "Шортсы — Студия";
         ClientSize = new Size(1200, 760);
         MinimumSize = new Size(1100, 600);
         StartPosition = FormStartPosition.CenterScreen;
@@ -78,47 +77,29 @@ internal sealed class EditorForm : Form
         ]);
         var left = Column();
         left.Controls.Add(video, 0, 0);
-        left.Controls.Add(strip, 0, 1);
-        if (timeline)
-        {
-            var zoom = Row();
-            zoom.Controls.AddRange([Button("Обзор", () => strip.Zoom(null)), Button("±30 с", () => strip.Zoom(60)),
-                Button("±5 с", () => strip.Zoom(10)), Center(new Label { Text = "Потяни за границы клипа", AutoSize = true })]);
-            left.Controls.Add(zoom, 0, 2);
-        }
-        left.Controls.Add(bounds, 0, timeline ? 3 : 2);
+        left.Controls.Add(overview, 0, 1);
+        left.Controls.Add(detail, 0, 2);
+        var zoom = Row();
+        zoom.Controls.AddRange([
+            Center(new Label { Text = "Окно вокруг курсора", AutoSize = true }),
+            Button("10 с", () => ZoomDetail(10)), Button("30 с", () => ZoomDetail(30)),
+            Button("1 мин", () => ZoomDetail(60)), Button("5 мин", () => ZoomDetail(300))
+        ]);
+        left.Controls.Add(zoom, 0, 3);
+        left.Controls.Add(bounds, 0, 4);
         left.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        left.RowStyles.Add(new RowStyle(SizeType.Absolute, 45));
         left.RowStyles.Add(new RowStyle(SizeType.Absolute, 56));
-        if (timeline)
-            left.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        left.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         left.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
         var split = new SplitContainer { Dock = DockStyle.Fill, FixedPanel = FixedPanel.Panel2,
             SplitterWidth = 8, Width = 1180, SplitterDistance = 860, Panel1MinSize = 620, Panel2MinSize = 287 };
         split.Panel1.Controls.Add(left);
         var settings = MakeSettings();
-        if (timeline)
-        {
-            var jobs = new TabPage("Очередь");
-            var commands = Row();
-            commands.Dock = DockStyle.Bottom;
-            commands.Controls.AddRange([Button("Добавить", () => queue.Items.Add(ReadClip())),
-                Button("Убрать", RemoveClip), Button("Экспорт очереди", ExportQueueAsync)]);
-            jobs.Controls.Add(queue);
-            jobs.Controls.Add(commands);
-            queue.DoubleClick += async (_, _) => await Guard(LoadClipAsync);
-            previewTab.Controls.Add(preview);
-            var cropTab = new TabPage("Кадрирование");
-            settings.Dock = DockStyle.Fill;
-            cropTab.Controls.Add(settings);
-            tabs.TabPages.AddRange([jobs, previewTab, cropTab]);
-            split.Panel2.Controls.Add(tabs);
-        }
-        else
-        {
-            split.Panel2.Controls.Add(preview);
-            split.Panel2.Controls.Add(settings);
-        }
+        preview.ZoneEdited += (index, destination, crop) => Guard(() => EditZone(index, destination, crop));
+        split.Panel2.Controls.Add(preview);
+        split.Panel2.Controls.Add(settings);
 
         var body = Column();
         body.Padding = new Padding(8, 6, 8, 3);
@@ -131,20 +112,17 @@ internal sealed class EditorForm : Form
         Controls.Add(body);
         Controls.Add(statusBar);
 
-        start.TextChanged += (_, _) => RefreshStrip();
-        end.TextChanged += (_, _) => RefreshStrip();
-        strip.PositionChanged += (time, final) =>
-        {
-            scrubbing = !final;
-            if (final)
-                Seek(time);
-            else
-                UpdatePosition(time);
-        };
-        strip.BoundChanged += (isStart, time) => (isStart ? start : end).Text = VideoTools.Stamp(time);
+        start.TextChanged += (_, _) => RefreshTimelines();
+        end.TextChanged += (_, _) => RefreshTimelines();
+        overview.PositionChanged += (time, final) => Scrub(time, final, overviewDrag: true);
+        detail.PositionChanged += (time, final) => Scrub(time, final, overviewDrag: false);
+        detail.BoundChanged += (isStart, time) => (isStart ? start : end).Text = VideoTools.Stamp(time);
         timer.Tick += (_, _) => Tick();
+        geometryTimer.Tick += async (_, _) => await Guard(RenderGeometryAsync);
+        scenes.SelectionChangeCommitted += async (_, _) => await Guard(() => SelectSceneAsync(scenes.SelectedIndex));
         Shown += async (_, _) =>
         {
+            Guard(() => PopulateScenes(sceneStore.Read()));
             if (File.Exists(VideoTools.DefaultSource))
                 await Guard(() => OpenAsync(VideoTools.DefaultSource));
         };
@@ -159,6 +137,7 @@ internal sealed class EditorForm : Form
         FormClosed += (_, _) =>
         {
             timer.Dispose();
+            geometryTimer.Dispose();
             lifetime.Cancel();
             player?.Dispose();
             preview.Image?.Dispose();
@@ -172,6 +151,12 @@ internal sealed class EditorForm : Form
         settings.AutoSize = true;
         settings.Dock = DockStyle.Bottom;
         settings.Padding = new Padding(6);
+        settings.Controls.Add(new Label { Text = "Сцена · Ctrl+1…9", AutoSize = true });
+        settings.Controls.Add(scenes);
+        var sceneActions = Row();
+        sceneActions.Controls.Add(Button("Сохранить", () => SaveScene(saveAs: false)));
+        sceneActions.Controls.Add(Button("Сохранить как…", () => SaveScene(saveAs: true)));
+        settings.Controls.Add(sceneActions);
         settings.Controls.Add(new Label { Text = "Подпись", AutoSize = true });
         settings.Controls.Add(caption);
         settings.Controls.Add(new Label { Text = "Области · x, y, ширина, высота", AutoSize = true,
@@ -183,7 +168,10 @@ internal sealed class EditorForm : Form
             row.Controls.Add(regions[i]);
             settings.Controls.Add(row);
         }
-        settings.Controls.Add(Button("Экспорт MP4", ExportAsync));
+        var actions = Row();
+        actions.Controls.Add(Button("Экспорт MP4", ExportAsync));
+        actions.Controls.Add(Button("Стандартная сцена", () => SelectSceneAsync(0)));
+        settings.Controls.Add(actions);
         return settings;
     }
 
@@ -233,14 +221,19 @@ internal sealed class EditorForm : Form
 
     protected override bool ProcessCmdKey(ref Message message, Keys keys)
     {
-        if (ActiveControl is TextBoxBase or ListBox)
+        if (HandleSceneShortcut(keys))
+            return true;
+        if (ActiveControl is TextBoxBase or ComboBox)
             return base.ProcessCmdKey(ref message, keys);
 
         switch (keys)
         {
             case Keys.Space: Guard(Toggle); return true;
-            case Keys.Left: Guard(() => Seek(position - 5)); return true;
-            case Keys.Right: Guard(() => Seek(position + 5)); return true;
+            case Keys.Left: Guard(() => MoveOrSeek(-1, 0)); return true;
+            case Keys.Right: Guard(() => MoveOrSeek(1, 0)); return true;
+            case Keys.Up when preview.SelectedZone >= 0: Guard(() => MoveOrSeek(0, -1)); return true;
+            case Keys.Down when preview.SelectedZone >= 0: Guard(() => MoveOrSeek(0, 1)); return true;
+            case Keys.Escape when preview.SelectedZone >= 0: preview.ClearSelection(); return true;
             case Keys.I: Mark(start); return true;
             case Keys.O: Mark(end); return true;
             default: return base.ProcessCmdKey(ref message, keys);
@@ -260,24 +253,25 @@ internal sealed class EditorForm : Form
         token.ThrowIfCancellationRequested();
         player ??= new VlcPlayer(video.Handle);
         player.Open(path);
+        var newCrops = CropsForSource(loaded);
         source = loaded;
+        ClearEditHistory();
         position = 0;
         stopAt = null;
         deferredSeek = null;
         seekUntil = 0;
-        strip.SetDuration(source.Duration);
+        scrubbing = false;
+        overview.SetDuration(source.Duration);
+        detail.SetDuration(source.Duration);
+        detail.CenterOn(0, detailSpan);
+        UpdatePosition(0);
         start.Text = VideoTools.Stamp(0);
         end.Text = VideoTools.Stamp(Math.Min(25, loaded.Duration));
-        for (int i = 0; i < regions.Length; i++)
-        {
-            var crop = VideoTools.Preset[i].Region;
-            int X(int x) => x * loaded.Width / 1920;
-            int Y(int y) => y * loaded.Height / 1080;
-            regions[i].Text = VideoTools.FormatRegion(Rectangle.FromLTRB(X(crop.Left), Y(crop.Top),
-                X(crop.Right), Y(crop.Bottom)));
-        }
+        WriteCrops(newCrops);
 
         SetPreview(null);
+        preview.ClearSelection();
+        previewedClip = null;
         timer.Start();
         ActiveControl = null;
         status.Text = $"{Path.GetFileName(path)} · {loaded.Width}×{loaded.Height} · {VideoTools.Stamp(loaded.Duration)}";
@@ -337,10 +331,36 @@ internal sealed class EditorForm : Form
     {
         position = time;
         clock.Text = VideoTools.Stamp(time);
-        RefreshStrip();
+        RefreshTimelines();
     }
 
-    private void RefreshStrip() => strip.UpdateTimes(position, TimeOrNull(start.Text), TimeOrNull(end.Text));
+    private void Scrub(double time, bool final, bool overviewDrag)
+    {
+        scrubbing = !final;
+        if (overviewDrag)
+            detail.CenterOn(time, detailSpan);
+        if (final)
+            Seek(time);
+        else
+            UpdatePosition(time);
+    }
+
+    private void ZoomDetail(double span)
+    {
+        detailSpan = span;
+        detail.CenterOn(position, detailSpan);
+        RefreshTimelines();
+    }
+
+    private void RefreshTimelines()
+    {
+        if (!scrubbing && !detail.IsDragging && !detail.ContainsTime(position))
+            detail.CenterOn(position, detailSpan);
+        double? from = TimeOrNull(start.Text);
+        double? to = TimeOrNull(end.Text);
+        detail.UpdateTimes(position, from, to);
+        overview.UpdateTimes(position, from, to, detail.Window);
+    }
 
     private static double? TimeOrNull(string text)
     {
@@ -375,7 +395,7 @@ internal sealed class EditorForm : Form
     private Clip ReadClip()
     {
         var (input, from, to) = ReadBounds();
-        return new Clip(input, from, to, ReadRegions(input), caption.Text.Trim());
+        return new Clip(input, from, to, ReadRegions(input), layout, caption.Text.Trim());
     }
 
     private Rectangle[] ReadRegions(SourceVideo input) =>
@@ -393,23 +413,33 @@ internal sealed class EditorForm : Form
     {
         var input = source ?? throw new InvalidOperationException("Сначала откройте запись");
         double time = Math.Min(position, Math.Max(0, input.Duration - 0.02));
-        var clip = new Clip(input, time, time, ReadRegions(input), caption.Text.Trim());
+        var clip = new Clip(input, time, time, ReadRegions(input), layout, caption.Text.Trim());
         return WorkAsync("Готовлю кадр…", async token =>
         {
             player!.Pause(true);
             stopAt = null;
-            var image = await VideoTools.PreviewAsync(clip, token);
-            if (token.IsCancellationRequested)
-            {
-                image.Dispose();
-                return;
-            }
-
-            SetPreview(image);
-            if (timeline)
-                tabs.SelectedTab = previewTab;
-            status.Text = $"Кадр {VideoTools.Stamp(clip.Start)}";
+            await ShowPreviewAsync(clip, token);
         });
+    }
+
+    private async Task ShowPreviewAsync(Clip clip, CancellationToken token, int? expectedVersion = null)
+    {
+        var image = await VideoTools.PreviewAsync(clip, token);
+        if (token.IsCancellationRequested)
+        {
+            image.Dispose();
+            token.ThrowIfCancellationRequested();
+        }
+        if (expectedVersion is int version && version != geometryVersion)
+        {
+            image.Dispose();
+            return;
+        }
+        previewedClip = clip;
+        preview.Zones = clip.Layout;
+        preview.Regions = clip.Regions;
+        SetPreview(image);
+        status.Text = $"Кадр {VideoTools.Stamp(clip.Start)} · стрелки: 1 px · Ctrl+Z: отмена · Esc: снять выделение";
     }
 
     private void SetPreview(Image? image)
@@ -417,6 +447,7 @@ internal sealed class EditorForm : Form
         var previous = preview.Image;
         preview.Image = image;
         previous?.Dispose();
+        preview.Invalidate();
     }
 
     private async Task ExportAsync()
@@ -435,55 +466,13 @@ internal sealed class EditorForm : Form
         });
     }
 
-    private void RemoveClip()
-    {
-        if (queue.SelectedIndex >= 0)
-            queue.Items.RemoveAt(queue.SelectedIndex);
-    }
-
-    private async Task LoadClipAsync()
-    {
-        if (queue.SelectedItem is not Clip clip)
-            return;
-        if (source != clip.Source)
-            await OpenAsync(clip.Source.Path);
-        start.Text = VideoTools.Stamp(clip.Start);
-        end.Text = VideoTools.Stamp(clip.End);
-        caption.Text = clip.Caption;
-        for (int i = 0; i < regions.Length; i++)
-            regions[i].Text = VideoTools.FormatRegion(clip.Regions[i]);
-        Seek(clip.Start);
-    }
-
-    private async Task ExportQueueAsync()
-    {
-        var jobs = queue.Items.Cast<Clip>().ToArray();
-        if (jobs.Length == 0)
-            throw new InvalidOperationException("Очередь пуста");
-        using var dialog = new FolderBrowserDialog();
-        if (dialog.ShowDialog(this) != DialogResult.OK)
-            return;
-        await WorkAsync("Экспорт очереди…", async token =>
-        {
-            for (int i = 0; i < jobs.Length; i++)
-            {
-                var job = jobs[i];
-                var stem = $"{Path.GetFileNameWithoutExtension(job.Source.Path)}_{(int)job.Start}_{i + 1:00}";
-                var output = Path.Combine(dialog.SelectedPath, stem + ".mp4");
-                for (int suffix = 2; File.Exists(output); suffix++)
-                    output = Path.Combine(dialog.SelectedPath, $"{stem}_{suffix}.mp4");
-                status.Text = $"Экспорт {i + 1} из {jobs.Length}…";
-                await VideoTools.ExportAsync(job, output, token);
-            }
-            status.Text = $"Готово · {jobs.Length} · {dialog.SelectedPath}";
-        });
-    }
-
     private async Task WorkAsync(string text, Func<CancellationToken, Task> action)
     {
         if (busy)
             throw new InvalidOperationException("Дождитесь текущей операции");
         busy = true;
+        preview.AllowDrag = false;
+        scenes.Enabled = false;
         status.Text = text;
         try { await action(lifetime.Token); }
         catch
@@ -494,6 +483,8 @@ internal sealed class EditorForm : Form
         finally
         {
             busy = false;
+            preview.AllowDrag = true;
+            scenes.Enabled = true;
             if (lifetime.IsCancellationRequested && IsHandleCreated)
                 BeginInvoke(Close);
         }

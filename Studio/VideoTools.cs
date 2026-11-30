@@ -5,7 +5,8 @@ using System.Text.Json;
 namespace ShortsEditor;
 
 internal record SourceVideo(string Path, double Duration, int Width, int Height);
-internal record Clip(SourceVideo Source, double Start, double End, Rectangle[] Regions, string Caption)
+internal record Clip(SourceVideo Source, double Start, double End, Rectangle[] Regions,
+    Rectangle[] Layout, string Caption)
 {
     public override string ToString() =>
         $"{Path.GetFileName(Source.Path)} · {VideoTools.Stamp(Start)} → {VideoTools.Stamp(End)}";
@@ -15,6 +16,11 @@ internal static class VideoTools
 {
     private const string FfmpegDirectory = @"C:\Services\utils\ffmpeg";
     public const string DefaultSource = @"M:\записи\19.mkv";
+    public static readonly Size OutputSize = new(1080, 1920);
+
+    public static Rectangle[] DefaultLayout() =>
+        [new(0, 620, 1080, 1300), new(148, 28, 480, 300),
+         new(712, 28, 216, 300), new(0, 506, 1080, 124)];
 
     public static readonly (string Name, Rectangle Region)[] Preset =
     [
@@ -134,23 +140,23 @@ internal static class VideoTools
 
     private static string BuildGraph(Clip clip, bool preview)
     {
-        Rectangle[] layout = [new(0, 620, 1080, 1300), new(148, 28, 480, 300),
-            new(712, 28, 216, 300), new(0, 506, 1080, 124)];
         List<string> parts = ["[0:v]format=yuv444p,split=5[base][a][b][c][d]",
-            "[base]scale=1080:1920,drawbox=c=black:t=fill[canvas]"];
+            $"[base]scale={OutputSize.Width}:{OutputSize.Height},setsar=1,drawbox=c=black:t=fill[canvas]"];
         string previous = "canvas";
-        for (int i = 0; i < layout.Length; i++)
+        for (int i = 0; i < clip.Layout.Length; i++)
         {
             var r = clip.Regions[i];
-            var d = layout[i];
+            var d = clip.Layout[i];
             string style = i switch
             {
                 0 => ",vignette=angle=PI/5:mode=forward",
                 1 or 2 => ",drawbox=c=white@0.6:t=3",
                 _ => ""
             };
-            parts.Add($"[{"abcd"[i]}]crop={r.Width}:{r.Height}:{r.X}:{r.Y},scale={d.Width}:{d.Height},setsar=1{style}[layer{i}]");
-            parts.Add($"[{previous}][layer{i}]overlay={d.X}:{d.Y}:format=yuv444[stage{i}]");
+            parts.Add($"[{"abcd"[i]}]crop={r.Width}:{r.Height}:{r.X}:{r.Y}," +
+                $"scale={d.Width}:{d.Height}:force_original_aspect_ratio=decrease,setsar=1{style}[layer{i}]");
+            parts.Add($"[{previous}][layer{i}]overlay={d.X}+({d.Width}-overlay_w)/2:" +
+                $"{d.Y}+({d.Height}-overlay_h)/2:format=yuv444[stage{i}]");
             previous = $"stage{i}";
         }
 
