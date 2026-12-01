@@ -1,4 +1,4 @@
-namespace ShortsEditor;
+﻿namespace ShortsEditor;
 
 internal sealed partial class EditorForm
 {
@@ -201,6 +201,11 @@ internal sealed partial class EditorForm
         preview.Zones = layout;
         preview.Regions = geometry.Crops;
         preview.Invalidate();
+        SchedulePreviewRefresh();
+    }
+
+    private void SchedulePreviewRefresh()
+    {
         geometryVersion++;
         if (previewedClip is not null)
         {
@@ -223,7 +228,7 @@ internal sealed partial class EditorForm
         {
             await WorkAsync("Обновляю кадр…", token => ShowPreviewAsync(previous with
             {
-                Layout = geometry.Layout, Regions = geometry.Crops, Caption = caption.Text.Trim()
+                Layout = geometry.Layout, Regions = geometry.Crops, Caption = ReadCaption()
             }, token, version));
         }
         finally { renderingGeometry = false; }

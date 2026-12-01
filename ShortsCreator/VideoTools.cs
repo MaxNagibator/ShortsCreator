@@ -1,4 +1,4 @@
-using System.Diagnostics;
+﻿using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json;
 
@@ -6,7 +6,7 @@ namespace ShortsEditor;
 
 internal record SourceVideo(string Path, double Duration, int Width, int Height);
 internal record Clip(SourceVideo Source, double Start, double End, Rectangle[] Regions,
-    Rectangle[] Layout, string Caption)
+    Rectangle[] Layout, ClipCaption Caption)
 {
     public override string ToString() =>
         $"{Path.GetFileName(Source.Path)} · {VideoTools.Stamp(Start)} → {VideoTools.Stamp(End)}";
@@ -104,16 +104,15 @@ internal static class VideoTools
         string? partial = null;
         try
         {
-            if (clip.Caption.Length > 0)
-            {
-                File.Copy(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Fonts), "arialbd.ttf"),
-                    Path.Combine(temp, "caption-font.ttf"));
-                await File.WriteAllTextAsync(Path.Combine(temp, "caption.txt"), clip.Caption, token);
-            }
-
             List<string> args = ["-hide_banner", "-loglevel", "error", "-nostdin", "-filter_complex_threads", "2",
-                "-ss", FormatSeconds(clip.Start), "-i", clip.Source.Path,
-                "-filter_complex", BuildGraph(clip, preview), "-map", "[out]"];
+                "-ss", FormatSeconds(clip.Start), "-i", clip.Source.Path];
+            if (clip.Caption.HasText)
+            {
+                string overlay = Path.Combine(temp, "caption.png");
+                clip.Caption.WriteOverlay(overlay);
+                args.AddRange(["-i", overlay]);
+            }
+            args.AddRange(["-filter_complex", BuildGraph(clip, preview), "-map", "[out]"]);
             if (preview)
                 args.AddRange(["-frames:v", "1", "-threads", "1", "-c:v", "png", "-f", "image2pipe", "-"]);
             else
@@ -160,11 +159,14 @@ internal static class VideoTools
             previous = $"stage{i}";
         }
 
-        string caption = clip.Caption.Length == 0 ? "" :
-            "drawtext=fontfile=caption-font.ttf:textfile=caption.txt:expansion=none:fontsize=42:" +
-            "fontcolor=white:box=1:boxcolor=0x20242C:boxborderw=16:x=(w-tw)/2:y=371,";
+        if (clip.Caption.HasText)
+        {
+            parts.Add($"[{previous}][1:v]overlay={clip.Caption.OverlayX}:{ClipCaption.Top}:format=yuv444:repeatlast=1[captioned]");
+            previous = "captioned";
+        }
+
         string format = preview ? "scale=216:384,format=rgb24" : "fps=60,format=yuv420p";
-        parts.Add($"[{previous}]{caption}{format}[out]");
+        parts.Add($"[{previous}]{format}[out]");
         return string.Join(';', parts);
     }
 
