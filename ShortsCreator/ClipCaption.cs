@@ -1,38 +1,56 @@
 ﻿using System.Drawing.Imaging;
+using System.Drawing.Drawing2D;
 using System.Drawing.Text;
 
 namespace ShortsEditor;
 
-internal sealed record CaptionTheme(string Name, Color Text, Color Background)
+internal sealed record CaptionTheme(string Name, Color Text, Color Background, Color? Outline = null)
 {
     public override string ToString() => Name;
 }
 
 internal sealed record ClipCaption(string Text, string FontName, int PixelSize, CaptionTheme Theme,
-    StringAlignment Alignment)
+    StringAlignment Alignment, Point? Position = null, bool Visible = true)
 {
-    public bool HasText => Text.Length != 0;
+    public bool HasText => Visible && Text.Length != 0;
     public const int Margin = 40;
     public const int Top = 350;
 
-    public string OverlayX => Alignment switch
-    {
-        StringAlignment.Near => Margin.ToString(System.Globalization.CultureInfo.InvariantCulture),
-        StringAlignment.Far => $"main_w-overlay_w-{Margin}",
-        _ => "(main_w-overlay_w)/2"
-    };
-
-    public void WriteOverlay(string path)
+    public Rectangle Bounds()
     {
         if (!HasText)
-            return;
-        const int paddingX = 16;
-        const int paddingY = 9;
-        var maxText = new SizeF(VideoTools.OutputSize.Width - 2 * (Margin + paddingX),
-            VideoTools.OutputSize.Height - Top - Margin - 2 * paddingY);
+            return Rectangle.Empty;
         using var font = new Font(FontName, PixelSize, FontStyle.Bold, GraphicsUnit.Pixel);
-        using var format = new StringFormat { Alignment = Alignment,
-            Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.LineLimit };
+        using var format = CreateFormat();
+        return Place(Measure(font, format));
+    }
+
+    private Rectangle Place(Size size)
+    {
+        int x = Alignment switch
+        {
+            StringAlignment.Near => Margin,
+            StringAlignment.Far => VideoTools.OutputSize.Width - size.Width - Margin,
+            _ => (VideoTools.OutputSize.Width - size.Width) / 2
+        };
+        var location = Position ?? new Point(x, Top);
+        return new Rectangle(Math.Clamp(location.X, 0, VideoTools.OutputSize.Width - size.Width),
+            Math.Clamp(location.Y, 0, VideoTools.OutputSize.Height - size.Height), size.Width, size.Height);
+    }
+
+    private const int PaddingX = 16;
+    private const int PaddingY = 9;
+
+    private StringFormat CreateFormat() => new()
+    {
+        Alignment = Alignment, Trimming = StringTrimming.EllipsisCharacter,
+        FormatFlags = StringFormatFlags.LineLimit
+    };
+
+    private Size Measure(Font font, StringFormat format)
+    {
+        var maxText = new SizeF(VideoTools.OutputSize.Width - 2 * (Margin + PaddingX),
+            VideoTools.OutputSize.Height - Top - Margin - 2 * PaddingY);
         using var scratch = new Bitmap(1, 1, PixelFormat.Format32bppArgb);
         using var measure = Graphics.FromImage(scratch);
         measure.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
@@ -41,14 +59,34 @@ internal sealed record ClipCaption(string Text, string FontName, int PixelSize, 
         // Keep the wrapping width when a long line already spans most of the available frame.
         float textWidth = Math.Min(maxText.Width, (float)Math.Ceiling(measured.Width) + 2);
         float textHeight = Math.Clamp((float)Math.Ceiling(measured.Height) + 2, 1, maxText.Height);
-        using var image = new Bitmap((int)textWidth + 2 * paddingX, (int)textHeight + 2 * paddingY,
+        return new Size((int)textWidth + 2 * PaddingX, (int)textHeight + 2 * PaddingY);
+    }
+
+    public Rectangle WriteOverlay(string path)
+    {
+        using var font = new Font(FontName, PixelSize, FontStyle.Bold, GraphicsUnit.Pixel);
+        using var format = CreateFormat();
+        var bounds = Place(Measure(font, format));
+        using var image = new Bitmap(bounds.Width, bounds.Height,
             PixelFormat.Format32bppArgb);
         using var graphics = Graphics.FromImage(image);
         graphics.Clear(Theme.Background);
         graphics.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
         using var ink = new SolidBrush(Theme.Text);
-        graphics.DrawString(Text, font, ink,
-            new RectangleF(paddingX, paddingY, textWidth, textHeight), format);
+        var textBounds = new RectangleF(PaddingX, PaddingY,
+            bounds.Width - 2 * PaddingX, bounds.Height - 2 * PaddingY);
+        if (Theme.Outline is Color border)
+        {
+            using var letters = new GraphicsPath();
+            letters.AddString(Text, font.FontFamily, (int)font.Style, PixelSize, textBounds, format);
+            using var outline = new Pen(border, Math.Clamp(PixelSize / 9f, 2f, 12f)) { LineJoin = LineJoin.Round };
+            graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            graphics.DrawPath(outline, letters);
+            graphics.FillPath(ink, letters);
+        }
+        else
+            graphics.DrawString(Text, font, ink, textBounds, format);
         image.Save(path, ImageFormat.Png);
+        return bounds;
     }
 }

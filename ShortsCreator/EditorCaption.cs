@@ -7,12 +7,13 @@ internal sealed partial class EditorForm
         new("Белый на тёмном", Color.White, Color.FromArgb(32, 36, 44)),
         new("Чёрный на белом", Color.Black, Color.White),
         new("Белый без фона", Color.White, Color.Transparent),
-        new("Чёрный без фона", Color.Black, Color.Transparent)
+        new("Чёрный без фона", Color.Black, Color.Transparent),
+        new("Чёрный с белой обводкой", Color.Black, Color.Transparent, Color.White)
     ];
 
     private readonly TextBox caption = new() { Dock = DockStyle.Top, Multiline = true, AcceptsReturn = true, Height = 48,
         ScrollBars = ScrollBars.Vertical, MaxLength = 500, AccessibleName = "Текст подписи" };
-    private readonly ComboBox captionTheme = CaptionPicker("Цвет и фон", 145);
+    private readonly ComboBox captionTheme = CaptionPicker("Цвет и фон", 205);
     private readonly ComboBox captionFont = CaptionPicker("Шрифт", 145);
     private readonly ComboBox captionAlign = CaptionPicker("Выравнивание", 108);
     private readonly NumericUpDown captionSize = new() { Minimum = 16, Maximum = 120,
@@ -26,7 +27,7 @@ internal sealed partial class EditorForm
     private void AddCaptionSettings(TableLayoutPanel settings)
     {
         captionTheme.Items.AddRange(CaptionThemes);
-        captionFont.Items.AddRange(["Arial", "Segoe UI", "Georgia", "Verdana", "Consolas", "Tahoma"]);
+        captionFont.Items.AddRange(["Arial", "Segoe UI", "Georgia", "Verdana", "Consolas", "Tahoma", "Impact"]);
         captionAlign.Items.AddRange(["Слева", "По центру", "Справа"]);
         captionTheme.SelectedIndex = captionFont.SelectedIndex = 0;
         captionAlign.SelectedIndex = 1;
@@ -54,5 +55,6 @@ internal sealed partial class EditorForm
     }
 
     private ClipCaption ReadCaption() => new(caption.Text.Trim(), (string)captionFont.SelectedItem!,
-        (int)captionSize.Value, (CaptionTheme)captionTheme.SelectedItem!, (StringAlignment)captionAlign.SelectedIndex);
+        (int)captionSize.Value, (CaptionTheme)captionTheme.SelectedItem!, (StringAlignment)captionAlign.SelectedIndex,
+        captionPosition, (hiddenLayers & (1 << VideoTools.Preset.Length)) == 0);
 }

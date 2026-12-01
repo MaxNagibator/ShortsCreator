@@ -6,7 +6,7 @@ namespace ShortsEditor;
 
 internal record SourceVideo(string Path, double Duration, int Width, int Height);
 internal record Clip(SourceVideo Source, double Start, double End, Rectangle[] Regions,
-    Rectangle[] Layout, ClipCaption Caption)
+    Rectangle[] Layout, ClipCaption Caption, int HiddenLayers)
 {
     public override string ToString() =>
         $"{Path.GetFileName(Source.Path)} · {VideoTools.Stamp(Start)} → {VideoTools.Stamp(End)}";
@@ -106,13 +106,14 @@ internal static class VideoTools
         {
             List<string> args = ["-hide_banner", "-loglevel", "error", "-nostdin", "-filter_complex_threads", "2",
                 "-ss", FormatSeconds(clip.Start), "-i", clip.Source.Path];
+            Rectangle captionBounds = Rectangle.Empty;
             if (clip.Caption.HasText)
             {
                 string overlay = Path.Combine(temp, "caption.png");
-                clip.Caption.WriteOverlay(overlay);
+                captionBounds = clip.Caption.WriteOverlay(overlay);
                 args.AddRange(["-i", overlay]);
             }
-            args.AddRange(["-filter_complex", BuildGraph(clip, preview), "-map", "[out]"]);
+            args.AddRange(["-filter_complex", BuildGraph(clip, preview, captionBounds), "-map", "[out]"]);
             if (preview)
                 args.AddRange(["-frames:v", "1", "-threads", "1", "-c:v", "png", "-f", "image2pipe", "-"]);
             else
@@ -137,12 +138,17 @@ internal static class VideoTools
 
     private static string FormatSeconds(double value) => value.ToString("0.000", CultureInfo.InvariantCulture);
 
-    private static string BuildGraph(Clip clip, bool preview)
+    private static string BuildGraph(Clip clip, bool preview, Rectangle captionBounds)
     {
-        List<string> parts = ["[0:v]format=yuv444p,split=5[base][a][b][c][d]",
+        int[] visible = Enumerable.Range(0, clip.Layout.Length)
+            .Where(i => (clip.HiddenLayers & (1 << i)) == 0).ToArray();
+        string inputs = string.Concat(visible.Select(i => $"[layerInput{i}]"));
+        string source = visible.Length == 0 ? "[0:v]format=yuv444p[base]"
+            : $"[0:v]format=yuv444p,split={visible.Length + 1}[base]{inputs}";
+        List<string> parts = [source,
             $"[base]scale={OutputSize.Width}:{OutputSize.Height},setsar=1,drawbox=c=black:t=fill[canvas]"];
         string previous = "canvas";
-        for (int i = 0; i < clip.Layout.Length; i++)
+        foreach (int i in visible)
         {
             var r = clip.Regions[i];
             var d = clip.Layout[i];
@@ -152,7 +158,7 @@ internal static class VideoTools
                 1 or 2 => ",drawbox=c=white@0.6:t=3",
                 _ => ""
             };
-            parts.Add($"[{"abcd"[i]}]crop={r.Width}:{r.Height}:{r.X}:{r.Y}," +
+            parts.Add($"[layerInput{i}]crop={r.Width}:{r.Height}:{r.X}:{r.Y}," +
                 $"scale={d.Width}:{d.Height}:force_original_aspect_ratio=decrease,setsar=1{style}[layer{i}]");
             parts.Add($"[{previous}][layer{i}]overlay={d.X}+({d.Width}-overlay_w)/2:" +
                 $"{d.Y}+({d.Height}-overlay_h)/2:format=yuv444[stage{i}]");
@@ -161,7 +167,7 @@ internal static class VideoTools
 
         if (clip.Caption.HasText)
         {
-            parts.Add($"[{previous}][1:v]overlay={clip.Caption.OverlayX}:{ClipCaption.Top}:format=yuv444:repeatlast=1[captioned]");
+            parts.Add($"[{previous}][1:v]overlay={captionBounds.X}:{captionBounds.Y}:format=yuv444:repeatlast=1[captioned]");
             previous = "captioned";
         }
 

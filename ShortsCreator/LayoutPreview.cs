@@ -26,6 +26,14 @@ internal sealed class LayoutPreview : PictureBox
     public event Action<int, Rectangle, Rectangle?>? ZoneEdited;
     public int SelectedZone => selected;
 
+    public void SetZones(Rectangle[] zones)
+    {
+        Zones = zones;
+        if (selected >= 0 && (selected >= zones.Length || zones[selected].IsEmpty))
+            ClearSelection();
+        Invalidate();
+    }
+
     public void ClearSelection()
     {
         selected = -1;
@@ -64,7 +72,7 @@ internal sealed class LayoutPreview : PictureBox
 
     private Point HitHandle(Point point, Rectangle image)
     {
-        if (selected < 0)
+        if (selected < 0 || selected >= Regions.Length)
             return Point.Empty;
         var box = ScreenBounds(Zones[selected], image);
         foreach (int x in new[] { -1, 1 })
@@ -246,6 +254,7 @@ internal sealed class LayoutPreview : PictureBox
         e.Graphics.DrawRectangle(outline, box.X, box.Y, box.Width, box.Height);
         foreach (int x in new[] { -1, 1 })
         foreach (int y in new[] { -1, 1 })
-            e.Graphics.FillRectangle(fill, HandleBounds(box, x, y));
+            if (selected < Regions.Length)
+                e.Graphics.FillRectangle(fill, HandleBounds(box, x, y));
     }
 }

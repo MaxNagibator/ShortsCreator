@@ -11,7 +11,7 @@ internal sealed record SceneBox(int X, int Y, int Width, int Height)
 }
 
 internal sealed record SavedScene(string Name, int SourceWidth, int SourceHeight,
-    SceneBox[] Crops, SceneBox[] Layout)
+    SceneBox[] Crops, SceneBox[] Layout, int HiddenLayers = 0, int? CaptionX = null, int? CaptionY = null)
 {
     public Rectangle[] CropsFor(Size size) => Crops.Select(c => Scale(c.ToRectangle(),
         new Size(SourceWidth, SourceHeight), size)).ToArray();

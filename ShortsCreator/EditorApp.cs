@@ -178,6 +178,7 @@ internal sealed partial class EditorForm : Form
         sceneActions.Controls.Add(Button("Сохранить", () => SaveScene(saveAs: false)));
         sceneActions.Controls.Add(Button("Сохранить как…", () => SaveScene(saveAs: true)));
         settings.Controls.Add(sceneActions);
+        AddLayerSettings(settings);
         AddCaptionSettings(settings);
         settings.Controls.Add(new Label { Text = "Области · x, y, ширина, высота", AutoSize = true,
             Margin = new Padding(3, 10, 3, 3) });
@@ -455,7 +456,7 @@ internal sealed partial class EditorForm : Form
     private Clip ReadClip()
     {
         var (input, from, to) = ReadBounds();
-        return new Clip(input, from, to, ReadRegions(input), layout, ReadCaption());
+        return new Clip(input, from, to, ReadRegions(input), layout, ReadCaption(), hiddenLayers);
     }
 
     private Rectangle[] ReadRegions(SourceVideo input) =>
@@ -475,7 +476,7 @@ internal sealed partial class EditorForm : Form
     {
         var input = source ?? throw new InvalidOperationException("Сначала откройте запись");
         double time = Math.Min(position, Math.Max(0, input.Duration - 0.02));
-        var clip = new Clip(input, time, time, ReadRegions(input), layout, ReadCaption());
+        var clip = new Clip(input, time, time, ReadRegions(input), layout, ReadCaption(), hiddenLayers);
         return WorkAsync("Готовлю кадр…", async token =>
         {
             player!.Pause(true);
@@ -500,7 +501,7 @@ internal sealed partial class EditorForm : Form
             return;
         }
         previewedClip = clip;
-        preview.Zones = clip.Layout;
+        SetPreviewLayers(clip.Caption);
         preview.Regions = clip.Regions;
         SetPreview(image);
         status.Text = $"Кадр {VideoTools.Stamp(clip.Start)} · стрелки: 1 px · Ctrl+Z: отмена · Esc: снять выделение";

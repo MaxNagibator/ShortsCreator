@@ -2,7 +2,7 @@
 
 internal sealed partial class EditorForm
 {
-    private record Geometry(Rectangle[] Crops, Rectangle[] Layout);
+    private record Geometry(Rectangle[] Crops, Rectangle[] Layout, Point? CaptionPosition);
 
     private readonly ComboBox scenes = new() { Dock = DockStyle.Top, DropDownStyle = ComboBoxStyle.DropDownList };
     private readonly SceneStore sceneStore;
@@ -88,12 +88,14 @@ internal sealed partial class EditorForm
         activeScene = index == 0 ? null : savedScenes[index - 1];
         scenes.SelectedIndex = index;
         var nextLayout = activeScene?.Layout.Select(box => box.ToRectangle()).ToArray() ?? VideoTools.DefaultLayout();
+        SetHiddenLayers(activeScene?.HiddenLayers ?? 0);
+        captionPosition = activeScene is { CaptionX: int x, CaptionY: int y } ? new Point(x, y) : null;
         if (source is null)
             layout = nextLayout;
         else
         {
             var size = SizeOf(source);
-            ApplyGeometry(new Geometry(activeScene?.CropsFor(size) ?? DefaultCrops(size), nextLayout));
+            ApplyGeometry(new Geometry(activeScene?.CropsFor(size) ?? DefaultCrops(size), nextLayout, captionPosition));
         }
         ClearEditHistory();
         status.Text = $"Сцена · {activeScene?.Name ?? "Стандартная"}";
@@ -110,7 +112,7 @@ internal sealed partial class EditorForm
 
         var scene = new SavedScene(name, input.Width, input.Height,
             geometry.Crops.Select(SceneBox.FromRectangle).ToArray(),
-            geometry.Layout.Select(SceneBox.FromRectangle).ToArray());
+            geometry.Layout.Select(SceneBox.FromRectangle).ToArray(), hiddenLayers, captionPosition?.X, captionPosition?.Y);
         var items = sceneStore.Save(scene);
         activeScene = scene;
         PopulateScenes(items);
@@ -146,13 +148,22 @@ internal sealed partial class EditorForm
         return result;
     }
 
-    private Geometry CurrentGeometry(SourceVideo input) => new(ReadRegions(input), layout);
+    private Geometry CurrentGeometry(SourceVideo input) => new(ReadRegions(input), layout, captionPosition);
 
     private void EditZone(int index, Rectangle box, Rectangle? crop)
     {
         if (source is null || busy && !renderingGeometry)
             return;
         var current = CurrentGeometry(source);
+        if (index == current.Layout.Length)
+        {
+            if (preview.Zones[index].Location == box.Location)
+                return;
+            undo.Push(current);
+            redo.Clear();
+            ApplyGeometry(current with { CaptionPosition = box.Location });
+            return;
+        }
         if (current.Layout[index] == box && (crop is null || crop == current.Crops[index]))
             return;
 
@@ -163,7 +174,7 @@ internal sealed partial class EditorForm
             nextCrops[index] = trimmed;
         undo.Push(current);
         redo.Clear();
-        ApplyGeometry(new Geometry(nextCrops, nextLayout));
+        ApplyGeometry(new Geometry(nextCrops, nextLayout, captionPosition));
     }
 
     private void MoveOrSeek(int x, int y)
@@ -174,7 +185,7 @@ internal sealed partial class EditorForm
             Seek(position + x * 5);
             return;
         }
-        var box = layout[index];
+        var box = preview.Zones[index];
         box.X = Math.Clamp(box.X + x, 0, VideoTools.OutputSize.Width - box.Width);
         box.Y = Math.Clamp(box.Y + y, 0, VideoTools.OutputSize.Height - box.Height);
         EditZone(index, box, null);
@@ -198,7 +209,8 @@ internal sealed partial class EditorForm
     {
         layout = geometry.Layout;
         WriteCrops(geometry.Crops);
-        preview.Zones = layout;
+        captionPosition = geometry.CaptionPosition;
+        SetPreviewLayers(ReadCaption());
         preview.Regions = geometry.Crops;
         preview.Invalidate();
         SchedulePreviewRefresh();
@@ -228,7 +240,7 @@ internal sealed partial class EditorForm
         {
             await WorkAsync("Обновляю кадр…", token => ShowPreviewAsync(previous with
             {
-                Layout = geometry.Layout, Regions = geometry.Crops, Caption = ReadCaption()
+                Layout = geometry.Layout, Regions = geometry.Crops, Caption = ReadCaption(), HiddenLayers = hiddenLayers
             }, token, version));
         }
         finally { renderingGeometry = false; }
