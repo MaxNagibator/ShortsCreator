@@ -2,17 +2,15 @@
 
 internal sealed partial class EditorForm
 {
-    private record Geometry(Rectangle[] Crops, Rectangle[] Layout, Point? CaptionPosition);
+    private record Geometry(Rectangle[] Crops, Rectangle[] Layout, Point?[] CaptionPositions, Rectangle Background, Rectangle? BackgroundRegion, Rectangle LogoPosition, Point SubtitlePosition);
 
     private readonly ComboBox scenes = new() { Dock = DockStyle.Top, DropDownStyle = ComboBoxStyle.DropDownList };
     private readonly SceneStore sceneStore;
-    private readonly System.Windows.Forms.Timer geometryTimer = new() { Interval = 160 };
+    private readonly System.Windows.Forms.Timer geometryTimer = new() { Interval = 70 };
     private readonly Stack<Geometry> undo = new();
     private readonly Stack<Geometry> redo = new();
     private SavedScene[] savedScenes = [];
     private SavedScene? activeScene;
-    private bool renderingGeometry;
-    private int geometryVersion;
 
     private bool HandleSceneShortcut(Keys keys)
     {
@@ -31,7 +29,8 @@ internal sealed partial class EditorForm
                 Guard(() => RestoreEdit(undo, redo)); return true;
             case Keys.Control | Keys.Y or (Keys.Control | Keys.Shift | Keys.Z) when ActiveControl is not TextBoxBase:
                 Guard(() => RestoreEdit(redo, undo)); return true;
-            case Keys.F5: _ = Guard(PreviewAsync); return true;
+            case Keys.Control | Keys.D0: preview.ResetView(); return true;
+            case Keys.F5: _ = Guard(TogglePreviewAsync); return true;
             default: return false;
         }
     }
@@ -79,7 +78,7 @@ internal sealed partial class EditorForm
     {
         if (index < 0 || index > savedScenes.Length)
             return Task.CompletedTask;
-        if (busy && !renderingGeometry)
+        if (busy)
         {
             scenes.SelectedIndex = ActiveSceneIndex();
             throw new InvalidOperationException("Дождитесь текущей операции");
@@ -88,14 +87,31 @@ internal sealed partial class EditorForm
         activeScene = index == 0 ? null : savedScenes[index - 1];
         scenes.SelectedIndex = index;
         var nextLayout = activeScene?.Layout.Select(box => box.ToRectangle()).ToArray() ?? VideoTools.DefaultLayout();
-        SetHiddenLayers(activeScene?.HiddenLayers ?? 0);
-        captionPosition = activeScene is { CaptionX: int x, CaptionY: int y } ? new Point(x, y) : null;
+        var savedBackground = activeScene?.Background?.ToRectangle();
+        background = savedBackground is Rectangle box && box.Size != VideoTools.OutputSize
+            ? box : DefaultBackground();
+        backgroundRegion = activeScene is { BackgroundRegion: SceneBox savedCrop } scene
+            ? SavedScene.Scale(savedCrop.ToRectangle(), new Size(scene.SourceWidth, scene.SourceHeight),
+                source is null ? new Size(scene.SourceWidth, scene.SourceHeight) : SizeOf(source))
+            : null;
+        int mask = activeScene?.HiddenLayers ?? 0;
+        if (activeScene?.Captions is null)
+        {
+            bool hiddenBackground = activeScene?.Background is null || (mask & (1 << 5)) != 0;
+            mask = (mask & 15) | (hiddenBackground ? 1 << VideoTools.BackgroundLayer : 0);
+        }
+        SetHiddenLayers(mask);
+        LoadSceneCaptions(activeScene);
+        LoadLogo(activeScene?.Logo);
+        subtitlePosition = activeScene is { SubtitleX: int subtitleX, SubtitleY: int subtitleY }
+            ? VideoTools.ClampLayerPosition(new Point(subtitleX, subtitleY), SpeechTrack.DefaultPosition.Size, keepInside: true)
+            : SpeechTrack.DefaultPosition.Location;
         if (source is null)
             layout = nextLayout;
         else
         {
             var size = SizeOf(source);
-            ApplyGeometry(new Geometry(activeScene?.CropsFor(size) ?? DefaultCrops(size), nextLayout, captionPosition));
+            ApplyGeometry(new Geometry(activeScene?.CropsFor(size) ?? DefaultCrops(size), nextLayout, CaptionPositions(), background, backgroundRegion, logoPosition, subtitlePosition));
         }
         ClearEditHistory();
         status.Text = $"Сцена · {activeScene?.Name ?? "Стандартная"}";
@@ -112,7 +128,11 @@ internal sealed partial class EditorForm
 
         var scene = new SavedScene(name, input.Width, input.Height,
             geometry.Crops.Select(SceneBox.FromRectangle).ToArray(),
-            geometry.Layout.Select(SceneBox.FromRectangle).ToArray(), hiddenLayers, captionPosition?.X, captionPosition?.Y);
+            geometry.Layout.Select(SceneBox.FromRectangle).ToArray(), hiddenLayers, Background: SceneBox.FromRectangle(background),
+            BackgroundRegion: backgroundRegion is Rectangle crop ? SceneBox.FromRectangle(crop) : null,
+            Captions: captions.Select(StoreCaption).ToArray(),
+            Logo: logoPath is null ? null : new SavedLogo(logoPath, SceneBox.FromRectangle(logoPosition)),
+            SubtitleX: subtitlePosition.X, SubtitleY: subtitlePosition.Y);
         var items = sceneStore.Save(scene);
         activeScene = scene;
         PopulateScenes(items);
@@ -148,20 +168,51 @@ internal sealed partial class EditorForm
         return result;
     }
 
-    private Geometry CurrentGeometry(SourceVideo input) => new(ReadRegions(input), layout, captionPosition);
+    private Point?[] CaptionPositions() => captions.Select(item => item.Position).ToArray();
+
+    private Geometry CurrentGeometry(SourceVideo input) => new(ReadRegions(input), layout, CaptionPositions(), background, backgroundRegion, logoPosition, subtitlePosition);
 
     private void EditZone(int index, Rectangle box, Rectangle? crop)
     {
-        if (source is null || busy && !renderingGeometry)
+        if (source is null || busy)
             return;
         var current = CurrentGeometry(source);
-        if (index == current.Layout.Length)
+        if (index == VideoTools.BackgroundLayer)
+        {
+            if (box == background && (crop is null || crop == backgroundRegion))
+                return;
+            undo.Push(current);
+            redo.Clear();
+            ApplyGeometry(current with { Background = box, BackgroundRegion = crop ?? backgroundRegion });
+            return;
+        }
+        if (index == VideoTools.LogoLayer)
+        {
+            if (box == logoPosition)
+                return;
+            undo.Push(current);
+            redo.Clear();
+            ApplyGeometry(current with { LogoPosition = box });
+            return;
+        }
+        if (index == VideoTools.SubtitlesLayer)
+        {
+            if (box.Location == subtitlePosition)
+                return;
+            undo.Push(current);
+            redo.Clear();
+            ApplyGeometry(current with { SubtitlePosition = box.Location });
+            return;
+        }
+        if (index >= VideoTools.FirstCaptionLayer)
         {
             if (preview.Zones[index].Location == box.Location)
                 return;
             undo.Push(current);
             redo.Clear();
-            ApplyGeometry(current with { CaptionPosition = box.Location });
+            var positions = current.CaptionPositions.ToArray();
+            positions[index - VideoTools.FirstCaptionLayer] = box.Location;
+            ApplyGeometry(current with { CaptionPositions = positions });
             return;
         }
         if (current.Layout[index] == box && (crop is null || crop == current.Crops[index]))
@@ -174,7 +225,7 @@ internal sealed partial class EditorForm
             nextCrops[index] = trimmed;
         undo.Push(current);
         redo.Clear();
-        ApplyGeometry(new Geometry(nextCrops, nextLayout, captionPosition));
+        ApplyGeometry(new Geometry(nextCrops, nextLayout, CaptionPositions(), background, backgroundRegion, logoPosition, subtitlePosition));
     }
 
     private void MoveOrSeek(int x, int y)
@@ -186,14 +237,14 @@ internal sealed partial class EditorForm
             return;
         }
         var box = preview.Zones[index];
-        box.X = Math.Clamp(box.X + x, 0, VideoTools.OutputSize.Width - box.Width);
-        box.Y = Math.Clamp(box.Y + y, 0, VideoTools.OutputSize.Height - box.Height);
+        box.Location = VideoTools.ClampLayerPosition(new Point(box.X + x, box.Y + y), box.Size,
+            keepInside: index >= VideoTools.SubtitlesLayer);
         EditZone(index, box, null);
     }
 
     private void RestoreEdit(Stack<Geometry> from, Stack<Geometry> to)
     {
-        if (source is null || busy && !renderingGeometry || from.Count == 0)
+        if (source is null || busy || from.Count == 0)
             return;
         to.Push(CurrentGeometry(source));
         ApplyGeometry(from.Pop());
@@ -209,40 +260,24 @@ internal sealed partial class EditorForm
     {
         layout = geometry.Layout;
         WriteCrops(geometry.Crops);
-        captionPosition = geometry.CaptionPosition;
-        SetPreviewLayers(ReadCaption());
+        for (int i = 0; i < captions.Count; i++)
+            captions[i] = captions[i] with { Position = geometry.CaptionPositions[i] };
+        background = geometry.Background;
+        logoPosition = geometry.LogoPosition;
+        subtitlePosition = geometry.SubtitlePosition;
+        backgroundRegion = geometry.BackgroundRegion;
         preview.Regions = geometry.Crops;
-        preview.Invalidate();
+        RefreshCropProperties();
         SchedulePreviewRefresh();
     }
 
     private void SchedulePreviewRefresh()
     {
-        geometryVersion++;
-        if (previewedClip is not null)
-        {
-            geometryTimer.Stop();
-            geometryTimer.Start();
-        }
-    }
-
-    private async Task RenderGeometryAsync()
-    {
-        if (busy)
+        if (preview.Image is null || source is null)
             return;
-        geometryTimer.Stop();
-        if (previewedClip is not { } previous || source is null)
-            return;
-        int version = geometryVersion;
-        var geometry = CurrentGeometry(source);
-        renderingGeometry = true;
-        try
-        {
-            await WorkAsync("Обновляю кадр…", token => ShowPreviewAsync(previous with
-            {
-                Layout = geometry.Layout, Regions = geometry.Crops, Caption = ReadCaption(), HiddenLayers = hiddenLayers
-            }, token, version));
-        }
-        finally { renderingGeometry = false; }
+        try { preview.Regions = ReadRegions(source); }
+        catch (FormatException) { }
+        SetPreviewLayers();
+        RefreshSpeechPreview();
     }
 }

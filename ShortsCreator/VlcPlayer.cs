@@ -1,4 +1,4 @@
-using System.Runtime.InteropServices;
+﻿using System.Runtime.InteropServices;
 
 namespace ShortsEditor;
 
@@ -23,7 +23,7 @@ internal sealed class VlcPlayer : IDisposable
 
     public VlcPlayer(nint window)
     {
-        string[] options = ["--ignore-config", "--no-video-title-show", "--no-osd",
+        string[] options = ["--ignore-config", "--no-video-title-show", "--no-osd", "--no-snapshot-preview",
             "--avcodec-hw=none", "--vout=wingdi,none"];
         nint[] nativeOptions = options.Select(Marshal.StringToCoTaskMemUTF8).ToArray();
         try
@@ -51,6 +51,23 @@ internal sealed class VlcPlayer : IDisposable
     public void Seek(double seconds) => libvlc_media_player_set_time(player, (long)Math.Round(seconds * 1000));
     public void Pause(bool paused) => libvlc_media_player_set_pause(player, paused ? 1 : 0);
     public bool IsPlaying => libvlc_media_player_is_playing(player) != 0;
+
+    public Bitmap? CaptureFrame()
+    {
+        string path = Path.Combine(Path.GetTempPath(), $"shorts-vlc-{Guid.NewGuid():N}.png");
+        try
+        {
+            if (libvlc_video_take_snapshot(player, 0, path, 800, 0) != 0 || !File.Exists(path))
+                return null;
+            using var image = Image.FromFile(path);
+            return new Bitmap(image);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    private static extern int libvlc_video_take_snapshot(nint player, uint index,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string path, uint width, uint height);
 
     public void Play()
     {

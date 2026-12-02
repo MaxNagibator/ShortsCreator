@@ -12,7 +12,7 @@ internal sealed record CaptionTheme(string Name, Color Text, Color Background, C
 internal sealed record ClipCaption(string Text, string FontName, int PixelSize, CaptionTheme Theme,
     StringAlignment Alignment, Point? Position = null, bool Visible = true)
 {
-    public bool HasText => Visible && Text.Length != 0;
+    public bool HasText => Visible && !string.IsNullOrWhiteSpace(Text);
     public const int Margin = 40;
     public const int Top = 350;
 
@@ -64,10 +64,17 @@ internal sealed record ClipCaption(string Text, string FontName, int PixelSize, 
 
     public Rectangle WriteOverlay(string path)
     {
+        using var image = CreateOverlay(out var bounds);
+        image.Save(path, ImageFormat.Png);
+        return bounds;
+    }
+
+    public Bitmap CreateOverlay(out Rectangle bounds)
+    {
         using var font = new Font(FontName, PixelSize, FontStyle.Bold, GraphicsUnit.Pixel);
         using var format = CreateFormat();
-        var bounds = Place(Measure(font, format));
-        using var image = new Bitmap(bounds.Width, bounds.Height,
+        bounds = Place(Measure(font, format));
+        var image = new Bitmap(bounds.Width, bounds.Height,
             PixelFormat.Format32bppArgb);
         using var graphics = Graphics.FromImage(image);
         graphics.Clear(Theme.Background);
@@ -86,7 +93,6 @@ internal sealed record ClipCaption(string Text, string FontName, int PixelSize, 
         }
         else
             graphics.DrawString(Text, font, ink, textBounds, format);
-        image.Save(path, ImageFormat.Png);
-        return bounds;
+        return image;
     }
 }

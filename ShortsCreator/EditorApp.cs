@@ -26,7 +26,7 @@ internal sealed partial class EditorForm : Form
     private readonly TextBox end = new() { Width = 105, Text = VideoTools.Stamp(0) };
     private readonly TextBox[] regions = VideoTools.Preset.Select(_ => new TextBox { Width = 145 }).ToArray();
     private readonly LayoutPreview preview = new() { Dock = DockStyle.Fill };
-    private readonly System.Windows.Forms.Timer timer = new() { Interval = 70 };
+    private readonly System.Windows.Forms.Timer timer = new() { Interval = 25 };
     private readonly CancellationTokenSource lifetime = new();
     private VlcPlayer? player;
     private SourceVideo? source;
@@ -39,7 +39,16 @@ internal sealed partial class EditorForm : Form
     private bool busy;
     private bool switchingSource;
     private Rectangle[] layout = VideoTools.DefaultLayout();
-    private Clip? previewedClip;
+    private readonly CheckBox previewSwitch = new() { Text = "Предпросмотр 9:16", Appearance = Appearance.Button,
+        AutoSize = true, Height = 27 };
+    private const int PlaybackPreviewIntervalMs = 50;
+    private double? requestedFrame;
+    private long nextPlaybackPreview;
+    private bool requestedDuringPlayback;
+    private Task<Bitmap?>? snapshotTask;
+    private bool waitingToClose;
+    private bool fetchingFrame;
+    private int previewSession;
 
     public EditorForm() : this(new SceneStore(SceneStore.DefaultPath)) { }
 
@@ -73,7 +82,7 @@ internal sealed partial class EditorForm : Form
         end.AccessibleName = "Конец клипа";
         bounds.Controls.AddRange([
             Button("Начало [I]", () => Mark(start)), start, Button("Конец [O]", () => Mark(end)), end,
-            Button("▶ Фрагмент", PlayClip), Button("Стоп-кадр 9:16", PreviewAsync),
+            Button("▶ Фрагмент", PlayClip), previewSwitch,
             Button("Вся запись", SelectAll), Center(clipLength)
         ]);
         var left = Column();
@@ -139,16 +148,44 @@ internal sealed partial class EditorForm : Form
             end.Text = VideoTools.Stamp(to);
         };
         timer.Tick += (_, _) => Tick();
-        geometryTimer.Tick += async (_, _) => await Guard(RenderGeometryAsync);
+        geometryTimer.Tick += async (_, _) => await Guard(FetchPreviewFrameAsync);
+        previewSwitch.CheckedChanged += (_, _) =>
+        {
+            if (previewSwitch.Checked)
+                RequestPreviewFrame(position);
+            else
+                ClearPreviewFrame();
+        };
         scenes.SelectionChangeCommitted += async (_, _) => await Guard(() => SelectSceneAsync(scenes.SelectedIndex));
         Shown += async (_, _) =>
         {
             Guard(() => PopulateScenes(sceneStore.Read()));
             if (File.Exists(VideoTools.DefaultSource))
-                await Guard(() => OpenAsync(VideoTools.DefaultSource));
+                await Guard(async () =>
+                {
+                    await OpenAsync(VideoTools.DefaultSource);
+                    const double clipStart = 1 * 3600 + 33 * 60 + 57;
+                    const double clipEnd = 1 * 3600 + 34 * 60 + 35.676;
+                    start.Text = VideoTools.Stamp(clipStart);
+                    end.Text = VideoTools.Stamp(clipEnd);
+                    Seek(clipStart);
+                });
         };
-        FormClosing += (_, e) =>
+        FormClosing += async (_, e) =>
         {
+            if (snapshotTask is { IsCompleted: false } pending)
+            {
+                e.Cancel = true;
+                if (!waitingToClose)
+                {
+                    waitingToClose = true;
+                    try { await pending; }
+                    catch (Exception) { }
+                    if (!IsDisposed)
+                        BeginInvoke(Close);
+                }
+                return;
+            }
             if (busy)
             {
                 e.Cancel = true;
@@ -162,6 +199,9 @@ internal sealed partial class EditorForm : Form
             lifetime.Cancel();
             player?.Dispose();
             preview.Image?.Dispose();
+            logoImage?.Dispose();
+            foreach (var field in regions)
+                field.Dispose();
             lifetime.Dispose();
         };
     }
@@ -180,19 +220,12 @@ internal sealed partial class EditorForm : Form
         settings.Controls.Add(sceneActions);
         AddLayerSettings(settings);
         AddCaptionSettings(settings);
-        settings.Controls.Add(new Label { Text = "Области · x, y, ширина, высота", AutoSize = true,
-            Margin = new Padding(3, 10, 3, 3) });
-        for (int i = 0; i < regions.Length; i++)
-        {
-            var row = Row();
-            row.Controls.Add(new Label { Text = VideoTools.Preset[i].Name, Width = 91, TextAlign = ContentAlignment.MiddleLeft });
-            row.Controls.Add(regions[i]);
-            settings.Controls.Add(row);
-        }
+        AddSubtitleSettings(settings);
         var actions = Row();
         actions.Controls.Add(Button("Экспорт MP4", ExportAsync));
         actions.Controls.Add(Button("Стандартная сцена", () => SelectSceneAsync(0)));
         settings.Controls.Add(actions);
+        AddExportHistory(settings);
         return settings;
     }
 
@@ -287,6 +320,12 @@ internal sealed partial class EditorForm : Form
         timer.Stop();
         try
         {
+            if (snapshotTask is { IsCompleted: false } pending)
+            {
+                try { await pending; }
+                catch (Exception) { }
+            }
+            token.ThrowIfCancellationRequested();
             var playback = player;
             player = await Task.Run(() =>
             {
@@ -309,6 +348,12 @@ internal sealed partial class EditorForm : Form
                 timer.Start();
         }
         token.ThrowIfCancellationRequested();
+        if (backgroundRegion is Rectangle crop)
+        {
+            Size oldSize = source is not null ? SizeOf(source)
+                : activeScene is not null ? new Size(activeScene.SourceWidth, activeScene.SourceHeight) : SizeOf(loaded);
+            backgroundRegion = SavedScene.Scale(crop, oldSize, SizeOf(loaded));
+        }
         source = loaded;
         ClearEditHistory();
         position = 0;
@@ -323,10 +368,12 @@ internal sealed partial class EditorForm : Form
         start.Text = VideoTools.Stamp(0);
         end.Text = VideoTools.Stamp(Math.Min(25, loaded.Duration));
         WriteCrops(newCrops);
+        UpdateLayerProperties();
 
-        SetPreview(null);
-        preview.ClearSelection();
-        previewedClip = null;
+        ClearPreviewFrame();
+        preview.Regions = newCrops;
+        preview.SourceFrameSize = SizeOf(loaded);
+        RequestPreviewFrame(0);
         timer.Start();
         ActiveControl = null;
         status.Text = $"{Path.GetFileName(path)} · {loaded.Width}×{loaded.Height} · {VideoTools.Stamp(loaded.Duration)}";
@@ -338,7 +385,10 @@ internal sealed partial class EditorForm : Form
             return;
         stopAt = null;
         if (player!.IsPlaying)
+        {
             player.Pause(true);
+            RequestPreviewFrame(position);
+        }
         else
             player.Play();
         ActiveControl = null;
@@ -358,6 +408,8 @@ internal sealed partial class EditorForm : Form
             seekUntil = Environment.TickCount64 + 800;
         }
         UpdatePosition(target);
+        previewSession++;
+        RequestPreviewFrame(target);
     }
 
     private void Tick()
@@ -375,10 +427,24 @@ internal sealed partial class EditorForm : Form
             return;
         seekUntil = 0;
         UpdatePosition(actual);
+        if (preview.Image is not null && player.IsPlaying && CurrentSpeech(source!) is not null)
+        {
+            previewFrameTime = actual;
+            RefreshSpeechPreview();
+        }
         if (stopAt is double endTime && actual >= endTime)
         {
             player.Pause(true);
+            RequestPreviewFrame(position);
             stopAt = null;
+        }
+        else if (previewSwitch.Checked && !busy && !waitingToClose && player.IsPlaying
+            && Environment.TickCount64 >= nextPlaybackPreview)
+        {
+            long now = Environment.TickCount64;
+            nextPlaybackPreview = Math.Max(nextPlaybackPreview + PlaybackPreviewIntervalMs, now + 1);
+            if (requestedFrame is null || requestedDuringPlayback)
+                RequestPreviewFrame(actual, duringPlayback: true);
         }
     }
 
@@ -399,7 +465,10 @@ internal sealed partial class EditorForm : Form
         if (final)
             Seek(time);
         else
+        {
             UpdatePosition(time);
+            RequestPreviewFrame(time);
+        }
     }
 
     private void ZoomDetail(double span)
@@ -456,7 +525,9 @@ internal sealed partial class EditorForm : Form
     private Clip ReadClip()
     {
         var (input, from, to) = ReadBounds();
-        return new Clip(input, from, to, ReadRegions(input), layout, ReadCaption(), hiddenLayers);
+        return new Clip(input, from, to, ReadRegions(input), layout, captions.ToArray(), hiddenLayers, background, backgroundRegion, CurrentSpeech(input),
+            logoPath is not null && (hiddenLayers & (1 << VideoTools.LogoLayer)) == 0
+                ? new SavedLogo(logoPath, SceneBox.FromRectangle(logoPosition)) : null, subtitlePosition);
     }
 
     private Rectangle[] ReadRegions(SourceVideo input) =>
@@ -472,39 +543,92 @@ internal sealed partial class EditorForm : Form
         stopAt = to;
     }
 
-    private Task PreviewAsync()
+    private Task TogglePreviewAsync()
     {
-        var input = source ?? throw new InvalidOperationException("Сначала откройте запись");
-        double time = Math.Min(position, Math.Max(0, input.Duration - 0.02));
-        var clip = new Clip(input, time, time, ReadRegions(input), layout, ReadCaption(), hiddenLayers);
-        return WorkAsync("Готовлю кадр…", async token =>
-        {
-            player!.Pause(true);
-            stopAt = null;
-            await ShowPreviewAsync(clip, token);
-            if (clip.Caption != ReadCaption())
-                SchedulePreviewRefresh();
-        });
+        previewSwitch.Checked = !previewSwitch.Checked;
+        return Task.CompletedTask;
     }
 
-    private async Task ShowPreviewAsync(Clip clip, CancellationToken token, int? expectedVersion = null)
+    private void ClearPreviewFrame()
     {
-        var image = await VideoTools.PreviewAsync(clip, token);
-        if (token.IsCancellationRequested)
+        previewSession++;
+        requestedFrame = null;
+        geometryTimer.Stop();
+        preview.ClearSelection();
+        previewFrameTime = null;
+        RefreshSpeechPreview();
+        SetPreview(null);
+    }
+
+    private void RequestPreviewFrame(double time, bool duringPlayback = false)
+    {
+        if (!previewSwitch.Checked || source is null)
+            return;
+        requestedDuringPlayback = duringPlayback;
+        requestedFrame = Math.Clamp(time, 0, Math.Max(0, source.Duration - 0.05));
+        if (duringPlayback && !fetchingFrame)
+            _ = Guard(FetchPreviewFrameAsync);
+        else
+            geometryTimer.Start();
+    }
+
+    private async Task FetchPreviewFrameAsync()
+    {
+        if (fetchingFrame)
+            return;
+        geometryTimer.Stop();
+        if (requestedFrame is not double time || source is not { } input || !previewSwitch.Checked)
+            return;
+        bool duringPlayback = requestedDuringPlayback;
+        if (duringPlayback && (busy || switchingSource || waitingToClose || !player!.IsPlaying))
         {
-            image.Dispose();
-            token.ThrowIfCancellationRequested();
-        }
-        if (expectedVersion is int version && version != geometryVersion)
-        {
-            image.Dispose();
+            requestedFrame = null;
             return;
         }
-        previewedClip = clip;
-        SetPreviewLayers(clip.Caption);
-        preview.Regions = clip.Regions;
-        SetPreview(image);
-        status.Text = $"Кадр {VideoTools.Stamp(clip.Start)} · стрелки: 1 px · Ctrl+Z: отмена · Esc: снять выделение";
+        requestedFrame = null;
+        int session = previewSession;
+        fetchingFrame = true;
+        var token = lifetime.Token;
+        try
+        {
+            Bitmap? frame = null;
+            if (duringPlayback)
+            {
+                var playback = player!;
+                snapshotTask = Task.Run(playback.CaptureFrame);
+                try { frame = await snapshotTask; }
+                finally { snapshotTask = null; }
+            }
+            if (session != previewSession || switchingSource || waitingToClose || token.IsCancellationRequested)
+            {
+                frame?.Dispose();
+                return;
+            }
+            frame ??= await VideoTools.ReadFrameAsync(input, time, token, fast: duringPlayback);
+            if (token.IsCancellationRequested || session != previewSession)
+            {
+                frame.Dispose();
+                return;
+            }
+            previewFrameTime = duringPlayback ? position : time;
+            RefreshSpeechPreview();
+            SetPreview(frame);
+            SchedulePreviewRefresh();
+        }
+        catch (Exception error) when (duringPlayback && error is InvalidDataException or InvalidOperationException)
+        {
+            if (session == previewSession)
+            {
+                nextPlaybackPreview = Environment.TickCount64 + 1000;
+                status.Text = "Предпросмотр пропустил кадр";
+            }
+        }
+        finally
+        {
+            fetchingFrame = false;
+            if (!token.IsCancellationRequested && requestedFrame is not null)
+                geometryTimer.Start();
+        }
     }
 
     private void SetPreview(Image? image)
@@ -528,6 +652,7 @@ internal sealed partial class EditorForm : Form
         {
             await VideoTools.ExportAsync(clip, dialog.FileName, token);
             status.Text = $"Готово · {dialog.FileName}";
+            RecordExport(Path.GetFullPath(dialog.FileName));
         });
     }
 

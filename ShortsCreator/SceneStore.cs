@@ -6,12 +6,19 @@ internal sealed record SceneBox(int X, int Y, int Width, int Height)
 {
     public static SceneBox FromRectangle(Rectangle box) => new(box.X, box.Y, box.Width, box.Height);
     public Rectangle ToRectangle() => new(X, Y, Width, Height);
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool IsOutputLayer => Width >= 2 && Height >= 2
+        && Width <= VideoTools.MaximumLayerSize.Width && Height <= VideoTools.MaximumLayerSize.Height
+        && X > -Width && Y > -Height && X < VideoTools.OutputSize.Width && Y < VideoTools.OutputSize.Height;
     public bool Fits(Size frame) => X >= 0 && Y >= 0 && Width >= 2 && Height >= 2
         && X <= frame.Width - Width && Y <= frame.Height - Height;
 }
 
+internal sealed record SavedCaption(string Text, string FontName, int PixelSize, string Theme, int Alignment,
+    int? X, int? Y, bool Visible);
+
 internal sealed record SavedScene(string Name, int SourceWidth, int SourceHeight,
-    SceneBox[] Crops, SceneBox[] Layout, int HiddenLayers = 0, int? CaptionX = null, int? CaptionY = null)
+    SceneBox[] Crops, SceneBox[] Layout, int HiddenLayers = 0, int? CaptionX = null, int? CaptionY = null, SceneBox? Background = null, SceneBox? BackgroundRegion = null, SavedCaption[]? Captions = null, SavedLogo? Logo = null, int? SubtitleX = null, int? SubtitleY = null)
 {
     public Rectangle[] CropsFor(Size size) => Crops.Select(c => Scale(c.ToRectangle(),
         new Size(SourceWidth, SourceHeight), size)).ToArray();
@@ -48,7 +55,10 @@ internal sealed class SceneStore(string path)
         && !string.IsNullOrWhiteSpace(scene.Name) && scene.SourceWidth >= 2 && scene.SourceHeight >= 2
         && scene.Crops?.Length == VideoTools.Preset.Length && scene.Layout?.Length == VideoTools.Preset.Length
         && scene.Crops.All(box => box is not null && box.Fits(new Size(scene.SourceWidth, scene.SourceHeight)))
-        && scene.Layout.All(box => box is not null && box.Fits(VideoTools.OutputSize));
+        && scene.Layout.All(box => box is not null && box.IsOutputLayer)
+        && (scene.Background is null || scene.Background.IsOutputLayer)
+        && (scene.BackgroundRegion is null || scene.BackgroundRegion.Fits(new Size(scene.SourceWidth, scene.SourceHeight)))
+        && (scene.Logo is null || (Path.IsPathFullyQualified(scene.Logo.Path) && scene.Logo.Position is { IsOutputLayer: true }));
 
     public SavedScene[] Save(SavedScene scene)
     {

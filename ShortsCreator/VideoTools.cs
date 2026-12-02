@@ -6,7 +6,7 @@ namespace ShortsEditor;
 
 internal record SourceVideo(string Path, double Duration, int Width, int Height);
 internal record Clip(SourceVideo Source, double Start, double End, Rectangle[] Regions,
-    Rectangle[] Layout, ClipCaption Caption, int HiddenLayers)
+    Rectangle[] Layout, ClipCaption[] Captions, int HiddenLayers, Rectangle Background, Rectangle? BackgroundRegion, SpeechTrack? Speech = null, SavedLogo? Logo = null, Point? SubtitlePosition = null)
 {
     public override string ToString() =>
         $"{Path.GetFileName(Source.Path)} · {VideoTools.Stamp(Start)} → {VideoTools.Stamp(End)}";
@@ -15,8 +15,33 @@ internal record Clip(SourceVideo Source, double Start, double End, Rectangle[] R
 internal static class VideoTools
 {
     private const string FfmpegDirectory = @"C:\Services\utils\ffmpeg";
-    public const string DefaultSource = @"M:\записи\19.mkv";
+    public const string DefaultSource = @"M:\записи\2.mkv";
+    public const int BackgroundLayer = 4;
+    public const int LogoLayer = 5;
+    public const int SubtitlesLayer = 6;
+    public const int FirstCaptionLayer = 7;
+
+    public static Rectangle DefaultBackground(Size source)
+    {
+        double scale = Math.Min((double)OutputSize.Width / source.Width, (double)OutputSize.Height / source.Height);
+        int width = (int)Math.Round(source.Width * scale);
+        int height = (int)Math.Round(source.Height * scale);
+        return new Rectangle((OutputSize.Width - width) / 2, (OutputSize.Height - height) / 2, width, height);
+    }
+
     public static readonly Size OutputSize = new(1080, 1920);
+    public static readonly Size MaximumLayerSize = new(OutputSize.Width * 4, OutputSize.Height * 4);
+
+    public static Point ClampLayerPosition(Point position, Size size, bool keepInside)
+    {
+        if (keepInside)
+            return new Point(Math.Clamp(position.X, 0, OutputSize.Width - size.Width),
+                Math.Clamp(position.Y, 0, OutputSize.Height - size.Height));
+        int visibleWidth = Math.Min(24, size.Width);
+        int visibleHeight = Math.Min(24, size.Height);
+        return new Point(Math.Clamp(position.X, visibleWidth - size.Width, OutputSize.Width - visibleWidth),
+            Math.Clamp(position.Y, visibleHeight - size.Height, OutputSize.Height - visibleHeight));
+    }
 
     public static Rectangle[] DefaultLayout() =>
         [new(0, 620, 1080, 1300), new(148, 28, 480, 300),
@@ -85,10 +110,17 @@ internal static class VideoTools
         return new SourceVideo(path, duration, stream.GetProperty("width").GetInt32(), stream.GetProperty("height").GetInt32());
     }
 
-    public static async Task<Bitmap> PreviewAsync(Clip clip, CancellationToken token)
+    public static async Task<Bitmap> ReadFrameAsync(SourceVideo source, double time, CancellationToken token, bool fast = false)
     {
         using var result = new MemoryStream();
-        await RenderAsync(clip, null, result, token);
+        List<string> args = ["-v", "error", "-ss", FormatSeconds(time), "-i", source.Path,
+            "-map", "0:v:0", "-an", "-frames:v", "1", "-threads", "1", "-c:v", fast ? "mjpeg" : "png"];
+        if (fast)
+            args.AddRange(["-q:v", "5"]);
+        args.AddRange(["-f", "image2pipe", "-"]);
+        await RunAsync("ffmpeg", args, result, null, token);
+        if (result.Length == 0)
+            throw new InvalidDataException("В этой точке нет кадра");
         result.Position = 0;
         using var image = Image.FromStream(result);
         return new Bitmap(image);
@@ -106,14 +138,17 @@ internal static class VideoTools
         {
             List<string> args = ["-hide_banner", "-loglevel", "error", "-nostdin", "-filter_complex_threads", "2",
                 "-ss", FormatSeconds(clip.Start), "-i", clip.Source.Path];
-            Rectangle captionBounds = Rectangle.Empty;
-            if (clip.Caption.HasText)
+            var captionBounds = new List<Rectangle>();
+            foreach (var caption in clip.Captions.Where(item => item.HasText))
             {
-                string overlay = Path.Combine(temp, "caption.png");
-                captionBounds = clip.Caption.WriteOverlay(overlay);
+                string overlay = Path.Combine(temp, $"caption-{captionBounds.Count}.png");
+                captionBounds.Add(caption.WriteOverlay(overlay));
                 args.AddRange(["-i", overlay]);
             }
-            args.AddRange(["-filter_complex", BuildGraph(clip, preview, captionBounds), "-map", "[out]"]);
+            if (clip.Logo is { } logo)
+                args.AddRange(["-i", logo.Path]);
+            bool subtitles = clip.Speech?.WriteAss(Path.Combine(temp, "speech.ass"), clip.Start, clip.End, clip.SubtitlePosition) == true;
+            args.AddRange(["-filter_complex", BuildGraph(clip, preview, captionBounds, subtitles), "-map", "[out]"]);
             if (preview)
                 args.AddRange(["-frames:v", "1", "-threads", "1", "-c:v", "png", "-f", "image2pipe", "-"]);
             else
@@ -138,16 +173,28 @@ internal static class VideoTools
 
     private static string FormatSeconds(double value) => value.ToString("0.000", CultureInfo.InvariantCulture);
 
-    private static string BuildGraph(Clip clip, bool preview, Rectangle captionBounds)
+    private static string BuildGraph(Clip clip, bool preview, IReadOnlyList<Rectangle> captionBounds, bool subtitles)
     {
         int[] visible = Enumerable.Range(0, clip.Layout.Length)
             .Where(i => (clip.HiddenLayers & (1 << i)) == 0).ToArray();
-        string inputs = string.Concat(visible.Select(i => $"[layerInput{i}]"));
-        string source = visible.Length == 0 ? "[0:v]format=yuv444p[base]"
-            : $"[0:v]format=yuv444p,split={visible.Length + 1}[base]{inputs}";
+        bool showBackground = (clip.HiddenLayers & (1 << BackgroundLayer)) == 0;
+        string inputs = (showBackground ? "[backgroundInput]" : "") + string.Concat(visible.Select(i => $"[layerInput{i}]"));
+        int inputCount = 1 + visible.Length + (showBackground ? 1 : 0);
+        string source = inputCount == 1 ? "[0:v]format=yuv444p[base]"
+            : $"[0:v]format=yuv444p,split={inputCount}[base]{inputs}";
         List<string> parts = [source,
             $"[base]scale={OutputSize.Width}:{OutputSize.Height},setsar=1,drawbox=c=black:t=fill[canvas]"];
         string previous = "canvas";
+        if (showBackground)
+        {
+            var box = clip.Background;
+            string crop = clip.BackgroundRegion is Rectangle region
+                ? $"crop={region.Width}:{region.Height}:{region.X}:{region.Y}," : "";
+            parts.Add($"[backgroundInput]{crop}scale={box.Width}:{box.Height}:force_original_aspect_ratio=decrease," +
+                "setsar=1,drawbox=c=black@0.35:t=fill[background]");
+            parts.Add($"[canvas][background]overlay={box.X}+({box.Width}-overlay_w)/2:{box.Y}+({box.Height}-overlay_h)/2:format=yuv444[backdrop]");
+            previous = "backdrop";
+        }
         foreach (int i in visible)
         {
             var r = clip.Regions[i];
@@ -165,10 +212,27 @@ internal static class VideoTools
             previous = $"stage{i}";
         }
 
-        if (clip.Caption.HasText)
+        for (int i = 0; i < captionBounds.Count; i++)
         {
-            parts.Add($"[{previous}][1:v]overlay={captionBounds.X}:{captionBounds.Y}:format=yuv444:repeatlast=1[captioned]");
-            previous = "captioned";
+            var box = captionBounds[i];
+            string next = $"captioned{i}";
+            parts.Add($"[{previous}][{i + 1}:v]overlay={box.X}:{box.Y}:format=yuv444:repeatlast=1[{next}]");
+            previous = next;
+        }
+
+        if (clip.Logo is { } logo)
+        {
+            var box = logo.Position;
+            int input = captionBounds.Count + 1;
+            parts.Add($"[{input}:v]format=rgba,scale={box.Width}:{box.Height}:force_original_aspect_ratio=decrease[logo]");
+            parts.Add($"[{previous}][logo]overlay={box.X}+({box.Width}-overlay_w)/2:{box.Y}+({box.Height}-overlay_h)/2:" +
+                "format=yuv444:repeatlast=1[withLogo]");
+            previous = "withLogo";
+        }
+        if (subtitles)
+        {
+            parts.Add($"[{previous}]ass=filename=speech.ass[speech]");
+            previous = "speech";
         }
 
         string format = preview ? "scale=216:384,format=rgb24" : "fps=60,format=yuv420p";
@@ -176,10 +240,11 @@ internal static class VideoTools
         return string.Join(';', parts);
     }
 
-    private static async Task RunAsync(string executable, IEnumerable<string> args, Stream stdout,
+    internal static async Task RunAsync(string executable, IEnumerable<string> args, Stream stdout,
         string? directory, CancellationToken token)
     {
-        var info = new ProcessStartInfo(Path.Combine(FfmpegDirectory, executable + ".exe"))
+        var info = new ProcessStartInfo(Path.IsPathFullyQualified(executable)
+            ? executable : Path.Combine(FfmpegDirectory, executable + ".exe"))
         {
             UseShellExecute = false,
             CreateNoWindow = true,
