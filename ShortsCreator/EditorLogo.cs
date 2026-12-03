@@ -57,6 +57,7 @@ internal sealed partial class EditorForm
         logoPosition = position ?? DefaultLogoPosition();
         preview.Logo = logoImage;
         RefreshFrameProperties();
+        RefreshLayerPlacement();
     }
 
     private void RemoveLogo()

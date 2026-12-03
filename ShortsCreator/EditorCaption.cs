@@ -37,7 +37,6 @@ internal sealed partial class EditorForm
         captionAlign.Items.AddRange(["Слева", "По центру", "Справа"]);
         LoadCaptionEditor(0);
         settings.Controls.Add(Button("+ Добавить текст", AddCaption));
-        AddLayerPropertyPanels(settings);
         caption.TextChanged += (_, _) => SaveCaptionEditor();
         captionTheme.SelectedIndexChanged += (_, _) => SaveCaptionEditor();
         captionFont.SelectedIndexChanged += (_, _) => SaveCaptionEditor();
@@ -127,6 +126,7 @@ internal sealed partial class EditorForm
             Theme = (CaptionTheme)captionTheme.SelectedItem!,
             Alignment = (StringAlignment)captionAlign.SelectedIndex
         };
+        RefreshLayerPlacement();
         SchedulePreviewRefresh();
     }
 

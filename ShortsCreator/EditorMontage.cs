@@ -45,6 +45,8 @@ internal sealed partial class EditorForm
     {
         var panel = Column();
         panel.AutoSize = true;
+        panel.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+        panel.Dock = DockStyle.Top;
         panel.Controls.Add(new Label { Text = "Монтаж", AutoSize = true });
         panel.Controls.Add(montage);
         var actions = Row();

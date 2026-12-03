@@ -11,7 +11,6 @@ internal sealed partial class EditorForm
 
     private void AddLayerSettings(TableLayoutPanel settings)
     {
-        settings.Controls.Add(new Label { Text = "Видимые слои", AutoSize = true });
         layerList.Items.Add("Основная сцена · игра", true);
         foreach (var item in VideoTools.Preset.Skip(1))
             layerList.Items.Add(item.Name, true);
@@ -107,7 +106,7 @@ internal sealed partial class EditorForm
             toggle.Text = visible ? "Скрыть" : "Показать";
             select.Enabled = visible && preview.Image is not null;
             reset.Enabled = source is not null && !busy;
-            properties.Visible = index != VideoTools.SubtitlesLayer;
+            properties.Visible = !LayerPlacement(index).IsEmpty || index == VideoTools.LogoLayer || index >= VideoTools.FirstCaptionLayer;
             properties.Enabled = !busy && (index >= VideoTools.LogoLayer || source is not null);
             delete.Visible = index >= VideoTools.FirstCaptionLayer;
             removeLogo.Visible = index == VideoTools.LogoLayer && logoImage is not null;
@@ -121,6 +120,7 @@ internal sealed partial class EditorForm
         Disposed += (_, _) => menu.Dispose();
     }
 
+    private Control? layerPropertiesGroup;
     private Control? captionProperties;
     private Control? logoProperties;
 
@@ -132,6 +132,8 @@ internal sealed partial class EditorForm
         settings.Controls.Add(captionProperties);
         settings.Controls.Add(cropProperties);
         settings.Controls.Add(logoProperties);
+        placementProperties = CreatePlacementProperties();
+        settings.Controls.Add(placementProperties);
         frameProperties = CreateFrameProperties();
         settings.Controls.Add(frameProperties);
         UpdateLayerProperties();
@@ -145,8 +147,12 @@ internal sealed partial class EditorForm
         captionProperties.Visible = index >= VideoTools.FirstCaptionLayer;
         cropProperties.Visible = source is not null && index >= 0 && index <= VideoTools.BackgroundLayer;
         logoProperties.Visible = index == VideoTools.LogoLayer;
+        if (layerPropertiesGroup is not null)
+            layerPropertiesGroup.Visible = index >= VideoTools.FirstCaptionLayer || index == VideoTools.LogoLayer
+                || (source is not null && index >= 0);
         RefreshCropProperties();
         RefreshFrameProperties();
+        RefreshLayerPlacement();
     }
 
     private void EditLayerProperties()
@@ -156,8 +162,8 @@ internal sealed partial class EditorForm
             caption.Focus();
         else if (index == VideoTools.LogoLayer)
             logoProperties?.Focus();
-        else if (index >= 0 && index <= VideoTools.BackgroundLayer)
-            cropField.Focus();
+        else if (!LayerPlacement(index).IsEmpty)
+            placementFields[0].Focus();
     }
 
     private void ResetLayer(int index)

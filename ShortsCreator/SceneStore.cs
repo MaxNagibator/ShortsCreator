@@ -38,6 +38,8 @@ internal sealed class SceneStore(string path)
     public static string DefaultPath => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ShortsStudio", "scenes.json");
 
+    public string PreferencesPath => Path.Combine(Path.GetDirectoryName(Path.GetFullPath(path))!, "preferences.json");
+
     private static readonly JsonSerializerOptions Options = new() { WriteIndented = true };
 
     public SavedScene[] Read()

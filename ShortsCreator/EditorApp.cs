@@ -41,7 +41,7 @@ internal sealed partial class EditorForm : Form
     private Rectangle[] layout = VideoTools.DefaultLayout();
     private readonly CheckBox previewSwitch = new() { Text = "Предпросмотр 9:16", Appearance = Appearance.Button,
         AutoSize = true, Height = 27 };
-    private const int PlaybackPreviewIntervalMs = 50;
+    private int playbackPreviewIntervalMs = 50;
     private double? requestedFrame;
     private long nextPlaybackPreview;
     private bool requestedDuringPlayback;
@@ -55,6 +55,8 @@ internal sealed partial class EditorForm : Form
     internal EditorForm(SceneStore sceneStore)
     {
         this.sceneStore = sceneStore;
+        preferencesPath = sceneStore.PreferencesPath;
+        preferences = StudioPreferences.Load(preferencesPath);
         Text = "Шортсы — Студия";
         Icon = System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         ClientSize = new Size(1440, 780);
@@ -63,9 +65,6 @@ internal sealed partial class EditorForm : Form
         Font = new Font("Segoe UI", 9);
         KeyPreview = true;
 
-        var toolbar = Row();
-        toolbar.WrapContents = true;
-        toolbar.Controls.Add(Button("Открыть запись", BrowseAsync));
         jump.AccessibleName = "Время перехода";
         jump.KeyDown += (_, e) =>
         {
@@ -86,12 +85,13 @@ internal sealed partial class EditorForm : Form
         ]);
         var left = Column();
         left.AutoSize = true;
+        left.AutoSizeMode = AutoSizeMode.GrowAndShrink;
         left.Dock = DockStyle.Top;
         var skip = Row();
         skip.WrapContents = true;
-        skip.Controls.AddRange([Button("−5 с", () => Seek(position - 5)), Button("Пуск / пауза", Toggle),
-            Button("+5 с", () => Seek(position + 5)), Center(clock), jump,
-            Button("Перейти", () => Seek(VideoTools.ParseTime(jump.Text)))]);
+        skip.Controls.AddRange([SkipButton(-30), SkipButton(-10), SkipButton(-5), Button("Пуск / пауза", Toggle),
+            SkipButton(5), SkipButton(10), SkipButton(30), Center(clock), jump,
+            Button("Перейти", () => Seek(VideoTools.ParseTime(jump.Text))), Button("Открыть запись", BrowseAsync)]);
         left.Controls.Add(skip, 0, 0);
         left.Controls.Add(overview, 0, 1);
         left.Controls.Add(detail, 0, 2);
@@ -104,11 +104,9 @@ internal sealed partial class EditorForm : Form
         left.Controls.Add(zoom, 0, 3);
         left.Controls.Add(bounds, 0, 4);
         left.Controls.Add(CreateMontage(), 0, 5);
-        left.Controls.Add(toolbar, 0, 6);
         left.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         left.RowStyles.Add(new RowStyle(SizeType.Absolute, 45));
         left.RowStyles.Add(new RowStyle(SizeType.Absolute, 56));
-        left.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         left.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         left.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         left.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -127,24 +125,24 @@ internal sealed partial class EditorForm : Form
         {
             Dock = DockStyle.Fill, Width = 690, SplitterWidth = 8, SplitterDistance = 372,
             Panel1MinSize = 140, Panel2MinSize = 240, FixedPanel = FixedPanel.Panel2,
-            BackColor = SystemColors.ControlDark, AccessibleName = "Предпросмотр и настройки"
+            BackColor = SystemColors.ControlLight, AccessibleName = "Предпросмотр и настройки"
         };
-        right.Panel1.Controls.Add(preview);
+        right.Panel1.Controls.Add(CreatePreviewPane());
         right.Panel2.Controls.Add(settingsPane);
 
         var columns = new SplitContainer
         {
             Dock = DockStyle.Fill, Width = 1424, SplitterWidth = 8, SplitterDistance = 724,
             Panel1MinSize = 460, Panel2MinSize = 388,
-            BackColor = SystemColors.ControlDark, AccessibleName = "Исходное видео и предпросмотр"
+            BackColor = SystemColors.ControlLight, AccessibleName = "Исходное видео и предпросмотр"
         };
-        var transport = new Panel { Dock = DockStyle.Fill, AutoScroll = true };
+        var transport = new Panel { Dock = DockStyle.Fill, AutoScroll = true, BackColor = SystemColors.Control };
         transport.Controls.Add(left);
         var sourcePane = new SplitContainer
         {
             Dock = DockStyle.Fill, Orientation = Orientation.Horizontal, Height = 750,
             SplitterWidth = 8, SplitterDistance = 455, Panel1MinSize = 100, Panel2MinSize = 100,
-            FixedPanel = FixedPanel.Panel2, BackColor = SystemColors.ControlDark,
+            FixedPanel = FixedPanel.Panel2, BackColor = SystemColors.ControlLight,
             AccessibleName = "Исходное видео и управление"
         };
         sourcePane.Panel1.Controls.Add(video);
@@ -180,7 +178,15 @@ internal sealed partial class EditorForm : Form
         scenes.SelectionChangeCommitted += async (_, _) => await Guard(() => SelectSceneAsync(scenes.SelectedIndex));
         Shown += async (_, _) =>
         {
-            Guard(() => PopulateScenes(sceneStore.Read()));
+            await Guard(async () =>
+            {
+                PopulateScenes(sceneStore.Read());
+                if (preferences.LastScene is not { } last)
+                    return;
+                int index = Array.FindIndex(savedScenes, scene => string.Equals(scene.Name, last, StringComparison.OrdinalIgnoreCase));
+                if (index >= 0)
+                    await SelectSceneAsync(index + 1);
+            });
             if (File.Exists(VideoTools.DefaultSource))
                 await Guard(async () =>
                 {
@@ -227,27 +233,90 @@ internal sealed partial class EditorForm : Form
         };
     }
 
+    private Control CreatePreviewPane()
+    {
+        var panel = Column();
+        panel.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        panel.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        panel.Controls.Add(preview, 0, 0);
+
+        var controls = Column();
+        controls.AutoSize = true;
+        controls.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+        controls.BackColor = SystemColors.Control;
+        var label = new Label { Text = $"Предпросмотр · {preferences.PreviewFps} кадров/с", AutoSize = true, Margin = new Padding(6, 4, 6, 0) };
+        var slider = new TrackBar
+        {
+            Minimum = 1, Maximum = 12, Value = preferences.PreviewFps / 5, LargeChange = 1, SmallChange = 1,
+            AutoSize = false, Height = 28, Dock = DockStyle.Top,
+            AccessibleName = "Кадры в секунду предпросмотра, шаг 5"
+        };
+        ApplyPreviewFps(preferences.PreviewFps);
+        slider.ValueChanged += (_, _) =>
+        {
+            int fps = slider.Value * 5;
+            ApplyPreviewFps(fps);
+            SavePreferences(preferences with { PreviewFps = fps });
+            label.Text = $"Предпросмотр · {fps} кадров/с";
+        };
+        controls.Controls.Add(label);
+        controls.Controls.Add(slider);
+        panel.Controls.Add(controls, 0, 1);
+        return panel;
+    }
+
+    private void ApplyPreviewFps(int fps)
+    {
+        playbackPreviewIntervalMs = (int)Math.Ceiling(1000d / fps);
+        timer.Interval = Math.Min(25, playbackPreviewIntervalMs);
+        nextPlaybackPreview = 0;
+    }
+
     private Control MakeSettings()
     {
         var settings = Column();
         settings.AutoSize = true;
-        settings.Dock = DockStyle.Bottom;
+        settings.AutoSizeMode = AutoSizeMode.GrowAndShrink;
         settings.Padding = new Padding(6);
-        settings.Controls.Add(new Label { Text = "Сцена · Ctrl+1…9", AutoSize = true });
-        settings.Controls.Add(scenes);
+
+        var scene = AddSettingsGroup(settings, "Сцена · Ctrl+1…9");
+        scene.Controls.Add(scenes);
         var sceneActions = Row();
+        sceneActions.WrapContents = true;
         sceneActions.Controls.Add(Button("Сохранить", () => SaveScene(saveAs: false)));
         sceneActions.Controls.Add(Button("Сохранить как…", () => SaveScene(saveAs: true)));
-        settings.Controls.Add(sceneActions);
-        AddLayerSettings(settings);
-        AddCaptionSettings(settings);
-        AddSubtitleSettings(settings);
-        var actions = Row();
-        actions.Controls.Add(Button("Экспорт MP4", ExportAsync));
-        actions.Controls.Add(Button("Стандартная сцена", () => SelectSceneAsync(0)));
-        settings.Controls.Add(actions);
-        AddExportHistory(settings);
+        sceneActions.Controls.Add(Button("Стандартная сцена", () => SelectSceneAsync(0)));
+        scene.Controls.Add(sceneActions);
+
+        var layers = AddSettingsGroup(settings, "Слои");
+        AddLayerSettings(layers);
+        AddCaptionSettings(layers);
+
+        var properties = AddSettingsGroup(settings, "Свойства слоя");
+        layerPropertiesGroup = properties.Parent;
+        AddLayerPropertyPanels(properties);
+        AddSubtitleSettings(AddSettingsGroup(settings, "Субтитры"));
+
+        var output = AddSettingsGroup(settings, "Экспорт");
+        output.Controls.Add(Button("Экспорт MP4", ExportAsync));
+        AddExportHistory(output);
         return settings;
+    }
+
+    private static TableLayoutPanel AddSettingsGroup(TableLayoutPanel settings, string title)
+    {
+        var group = new GroupBox
+        {
+            Text = title, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            Dock = DockStyle.Top, Padding = new Padding(8, 4, 8, 7), Margin = new Padding(0, 0, 0, 7)
+        };
+        var body = Column();
+        body.Dock = DockStyle.Top;
+        body.AutoSize = true;
+        body.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+        group.Controls.Add(body);
+        settings.Controls.Add(group);
+        return body;
     }
 
     private static TableLayoutPanel Column() => new() { Dock = DockStyle.Fill, ColumnCount = 1,
@@ -255,6 +324,16 @@ internal sealed partial class EditorForm : Form
 
     private static FlowLayoutPanel Row() => new() { Dock = DockStyle.Fill, AutoSize = true,
         WrapContents = false, Margin = Padding.Empty };
+
+    private Button SkipButton(int seconds)
+    {
+        string sign = seconds < 0 ? "−" : "+";
+        var button = Button($"{sign}{Math.Abs(seconds)} с", () => Seek(position + seconds));
+        button.AutoSize = false;
+        button.Width = 46;
+        button.Margin = new Padding(1, 3, 1, 3);
+        return button;
+    }
 
     private static Label Center(Label label)
     {
@@ -384,6 +463,7 @@ internal sealed partial class EditorForm : Form
             UpdateMontage();
         }
         source = loaded;
+        Text = $"Шортсы — Студия · {Path.GetFileName(loaded.Path)}";
         ClearEditHistory();
         position = 0;
         stopAt = null;
@@ -482,7 +562,7 @@ internal sealed partial class EditorForm : Form
             && Environment.TickCount64 >= nextPlaybackPreview)
         {
             long now = Environment.TickCount64;
-            nextPlaybackPreview = Math.Max(nextPlaybackPreview + PlaybackPreviewIntervalMs, now + 1);
+            nextPlaybackPreview = Math.Max(nextPlaybackPreview + playbackPreviewIntervalMs, now + 1);
             if (requestedFrame is null || requestedDuringPlayback)
                 RequestPreviewFrame(position, duringPlayback: true);
         }

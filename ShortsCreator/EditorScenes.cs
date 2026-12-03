@@ -117,6 +117,7 @@ internal sealed partial class EditorForm
         }
         ClearEditHistory();
         status.Text = $"Сцена · {activeScene?.Name ?? "Стандартная"}";
+        SavePreferences(preferences with { LastScene = activeScene?.Name });
         return Task.CompletedTask;
     }
 
@@ -139,6 +140,7 @@ internal sealed partial class EditorForm
         activeScene = scene;
         PopulateScenes(items);
         status.Text = $"Сцена сохранена · {name}";
+        SavePreferences(preferences with { LastScene = name });
     }
 
     private string? AskSceneName()
@@ -208,7 +210,7 @@ internal sealed partial class EditorForm
         }
         if (index >= VideoTools.FirstCaptionLayer)
         {
-            if (preview.Zones[index].Location == box.Location)
+            if (LayerPlacement(index).Location == box.Location)
                 return;
             undo.Push(current);
             redo.Clear();
@@ -273,6 +275,7 @@ internal sealed partial class EditorForm
         preview.Regions = geometry.Crops;
         RefreshCropProperties();
         RefreshFrameProperties();
+        RefreshLayerPlacement();
         SchedulePreviewRefresh();
     }
 

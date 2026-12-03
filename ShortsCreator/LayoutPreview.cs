@@ -1,6 +1,6 @@
 ﻿namespace ShortsEditor;
 
-internal sealed class LayoutPreview : PictureBox
+internal sealed partial class LayoutPreview : PictureBox
 {
     private const int HandleSize = 9;
     private const int MinimumZoneSize = 24;
@@ -275,6 +275,8 @@ internal sealed class LayoutPreview : PictureBox
     {
         var output = OutputPoint(mouse, image);
         var delta = new Point(output.X - origin.X, output.Y - origin.Y);
+        guideX = guideY = null;
+        snapDistance = (modifiers & Keys.Alt) != 0 ? 0 : Math.Min(24, 6d * VideoTools.OutputSize.Width / image.Width);
         crop = null;
         if (delta.IsEmpty)
         {
@@ -284,9 +286,7 @@ internal sealed class LayoutPreview : PictureBox
         if (corner.IsEmpty)
         {
             destination = initial;
-            destination.Location = VideoTools.ClampLayerPosition(
-                new Point(initial.X + delta.X, initial.Y + delta.Y), initial.Size,
-                keepInside: selected >= VideoTools.SubtitlesLayer);
+            destination.Location = SnapPosition(new Point(initial.X + delta.X, initial.Y + delta.Y), initial.Size);
         }
         else if (selected < VideoTools.LogoLayer && (modifiers & Keys.Control) != 0)
             Crop(delta);
@@ -322,6 +322,10 @@ internal sealed class LayoutPreview : PictureBox
             width = Math.Clamp(width, Math.Min(minWidth, maxWidth), maxWidth);
             height = Math.Clamp(height, Math.Min(minHeight, maxHeight), maxHeight);
         }
+        var snapped = SnapSize(new Size(width, height), new Point(fixedX, fixedY),
+            new Size(minWidth, minHeight), new Size(maxWidth, maxHeight), proportional);
+        width = snapped.Width;
+        height = snapped.Height;
         destination = new Rectangle(corner.X < 0 ? fixedX - width : fixedX,
             corner.Y < 0 ? fixedY - height : fixedY, width, height);
     }
@@ -471,6 +475,7 @@ internal sealed class LayoutPreview : PictureBox
             }
             if (ShowShortsGuide)
                 ShortsGuide.Paint(g, image);
+            PaintSnapGuides(g, image);
             g.Restore(state);
         }
         if (selected < 0 || image.IsEmpty)
