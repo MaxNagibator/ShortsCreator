@@ -10,7 +10,7 @@ internal sealed record CaptionTheme(string Name, Color Text, Color Background, C
 }
 
 internal sealed record ClipCaption(string Text, string FontName, int PixelSize, CaptionTheme Theme,
-    StringAlignment Alignment, Point? Position = null, bool Visible = true)
+    StringAlignment Alignment, Point? Position = null, bool Visible = true, LayerFrame? Frame = null)
 {
     public bool HasText => Visible && !string.IsNullOrWhiteSpace(Text);
     public const int Margin = 40;
@@ -38,8 +38,9 @@ internal sealed record ClipCaption(string Text, string FontName, int PixelSize, 
             Math.Clamp(location.Y, 0, VideoTools.OutputSize.Height - size.Height), size.Width, size.Height);
     }
 
-    private const int PaddingX = 16;
-    private const int PaddingY = 9;
+    private int FramePadding => Frame is { Enabled: true } frame ? frame.Width + frame.Radius / 8 : 0;
+    private int PaddingX => 16 + FramePadding;
+    private int PaddingY => 9 + FramePadding;
 
     private StringFormat CreateFormat() => new()
     {
@@ -77,22 +78,31 @@ internal sealed record ClipCaption(string Text, string FontName, int PixelSize, 
         var image = new Bitmap(bounds.Width, bounds.Height,
             PixelFormat.Format32bppArgb);
         using var graphics = Graphics.FromImage(image);
-        graphics.Clear(Theme.Background);
+        using var background = new SolidBrush(Theme.Background);
         graphics.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
         using var ink = new SolidBrush(Theme.Text);
         var textBounds = new RectangleF(PaddingX, PaddingY,
             bounds.Width - 2 * PaddingX, bounds.Height - 2 * PaddingY);
-        if (Theme.Outline is Color border)
+        void DrawText()
         {
-            using var letters = new GraphicsPath();
-            letters.AddString(Text, font.FontFamily, (int)font.Style, PixelSize, textBounds, format);
-            using var outline = new Pen(border, Math.Clamp(PixelSize / 9f, 2f, 12f)) { LineJoin = LineJoin.Round };
-            graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            graphics.DrawPath(outline, letters);
-            graphics.FillPath(ink, letters);
+            graphics.FillRectangle(background, 0, 0, image.Width, image.Height);
+            if (Theme.Outline is Color border)
+            {
+                using var letters = new GraphicsPath();
+                letters.AddString(Text, font.FontFamily, (int)font.Style, PixelSize, textBounds, format);
+                using var outline = new Pen(border, Math.Clamp(PixelSize / 9f, 2f, 12f)) { LineJoin = LineJoin.Round };
+                graphics.SmoothingMode = SmoothingMode.AntiAlias;
+                graphics.DrawPath(outline, letters);
+                graphics.FillPath(ink, letters);
+            }
+            else
+                graphics.DrawString(Text, font, ink, textBounds, format);
         }
+
+        if (Frame is { } frame)
+            frame.Paint(graphics, new Rectangle(0, 0, image.Width, image.Height), 1, DrawText);
         else
-            graphics.DrawString(Text, font, ink, textBounds, format);
+            DrawText();
         return image;
     }
 }

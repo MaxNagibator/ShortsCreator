@@ -131,12 +131,12 @@ internal sealed partial class EditorForm
     }
 
     private static SavedCaption StoreCaption(ClipCaption item) => new(item.Text, item.FontName,
-        item.PixelSize, item.Theme.Name, (int)item.Alignment, item.Position?.X, item.Position?.Y, item.Visible);
+        item.PixelSize, item.Theme.Name, (int)item.Alignment, item.Position?.X, item.Position?.Y, item.Visible, item.Frame);
 
     private static ClipCaption RestoreCaption(SavedCaption item) => new(item.Text ?? "", item.FontName ?? "Arial",
         Math.Clamp(item.PixelSize, 16, 120), CaptionThemes.FirstOrDefault(theme => theme.Name == item.Theme) ?? CaptionThemes[0],
         (StringAlignment)Math.Clamp(item.Alignment, 0, 2),
-        item.X is int x && item.Y is int y ? new Point(x, y) : null, item.Visible);
+        item.X is int x && item.Y is int y ? new Point(x, y) : null, item.Visible, item.Frame?.Clamp());
 
     private void LoadSceneCaptions(SavedScene? scene)
     {

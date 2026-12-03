@@ -56,6 +56,7 @@ internal sealed partial class EditorForm
         logoPath = path;
         logoPosition = position ?? DefaultLogoPosition();
         preview.Logo = logoImage;
+        RefreshFrameProperties();
     }
 
     private void RemoveLogo()

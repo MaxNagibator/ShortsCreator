@@ -56,6 +56,7 @@ internal sealed partial class EditorForm : Form
     {
         this.sceneStore = sceneStore;
         Text = "Шортсы — Студия";
+        Icon = System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         ClientSize = new Size(1440, 780);
         MinimumSize = new Size(1120, 600);
         StartPosition = FormStartPosition.CenterScreen;
@@ -63,10 +64,8 @@ internal sealed partial class EditorForm : Form
         KeyPreview = true;
 
         var toolbar = Row();
-        toolbar.Controls.AddRange([
-            Button("Открыть запись", BrowseAsync), Button("Пуск / пауза", Toggle),
-            Center(clock), jump, Button("Перейти", () => Seek(VideoTools.ParseTime(jump.Text)))
-        ]);
+        toolbar.WrapContents = true;
+        toolbar.Controls.Add(Button("Открыть запись", BrowseAsync));
         jump.AccessibleName = "Время перехода";
         jump.KeyDown += (_, e) =>
         {
@@ -86,32 +85,35 @@ internal sealed partial class EditorForm : Form
             Button("Вся запись", SelectAll), Center(clipLength)
         ]);
         var left = Column();
-        left.Controls.Add(video, 0, 0);
+        left.AutoSize = true;
+        left.Dock = DockStyle.Top;
         var skip = Row();
-        skip.Controls.AddRange([Button("−5 с", () => Seek(position - 5)), Button("+5 с", () => Seek(position + 5))]);
-        left.Controls.Add(skip, 0, 1);
-        left.Controls.Add(overview, 0, 2);
-        left.Controls.Add(detail, 0, 3);
+        skip.WrapContents = true;
+        skip.Controls.AddRange([Button("−5 с", () => Seek(position - 5)), Button("Пуск / пауза", Toggle),
+            Button("+5 с", () => Seek(position + 5)), Center(clock), jump,
+            Button("Перейти", () => Seek(VideoTools.ParseTime(jump.Text)))]);
+        left.Controls.Add(skip, 0, 0);
+        left.Controls.Add(overview, 0, 1);
+        left.Controls.Add(detail, 0, 2);
         var zoom = Row();
         zoom.Controls.AddRange([
             Center(new Label { Text = "Окно вокруг курсора", AutoSize = true }),
             Button("10 с", () => ZoomDetail(10)), Button("30 с", () => ZoomDetail(30)),
             Button("1 мин", () => ZoomDetail(60)), Button("5 мин", () => ZoomDetail(300))
         ]);
-        left.Controls.Add(zoom, 0, 4);
-        left.Controls.Add(bounds, 0, 5);
+        left.Controls.Add(zoom, 0, 3);
+        left.Controls.Add(bounds, 0, 4);
+        left.Controls.Add(CreateMontage(), 0, 5);
         left.Controls.Add(toolbar, 0, 6);
-        left.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         left.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         left.RowStyles.Add(new RowStyle(SizeType.Absolute, 45));
         left.RowStyles.Add(new RowStyle(SizeType.Absolute, 56));
         left.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         left.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-
+        left.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         left.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
         preview.ZoneEdited += (index, destination, crop) => Guard(() => EditZone(index, destination, crop));
-        preview.Margin = new Padding(8, 0, 8, 0);
         var settings = MakeSettings();
         settings.Dock = DockStyle.Top;
         var settingsPane = new Panel
@@ -121,17 +123,37 @@ internal sealed partial class EditorForm : Form
         };
         settingsPane.Controls.Add(settings);
 
-        var body = new TableLayoutPanel
+        var right = new SplitContainer
         {
-            Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 1, Padding = new Padding(8, 6, 8, 3)
+            Dock = DockStyle.Fill, Width = 690, SplitterWidth = 8, SplitterDistance = 372,
+            Panel1MinSize = 140, Panel2MinSize = 240, FixedPanel = FixedPanel.Panel2,
+            BackColor = SystemColors.ControlDark, AccessibleName = "Предпросмотр и настройки"
         };
-        body.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 65));
-        body.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 35));
-        body.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 310));
-        body.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        body.Controls.Add(left, 0, 0);
-        body.Controls.Add(preview, 1, 0);
-        body.Controls.Add(settingsPane, 2, 0);
+        right.Panel1.Controls.Add(preview);
+        right.Panel2.Controls.Add(settingsPane);
+
+        var columns = new SplitContainer
+        {
+            Dock = DockStyle.Fill, Width = 1424, SplitterWidth = 8, SplitterDistance = 724,
+            Panel1MinSize = 460, Panel2MinSize = 388,
+            BackColor = SystemColors.ControlDark, AccessibleName = "Исходное видео и предпросмотр"
+        };
+        var transport = new Panel { Dock = DockStyle.Fill, AutoScroll = true };
+        transport.Controls.Add(left);
+        var sourcePane = new SplitContainer
+        {
+            Dock = DockStyle.Fill, Orientation = Orientation.Horizontal, Height = 750,
+            SplitterWidth = 8, SplitterDistance = 455, Panel1MinSize = 100, Panel2MinSize = 100,
+            FixedPanel = FixedPanel.Panel2, BackColor = SystemColors.ControlDark,
+            AccessibleName = "Исходное видео и управление"
+        };
+        sourcePane.Panel1.Controls.Add(video);
+        sourcePane.Panel2.Controls.Add(transport);
+        columns.Panel1.Controls.Add(sourcePane);
+        columns.Panel2.Controls.Add(right);
+
+        var body = new Panel { Dock = DockStyle.Fill, Padding = new Padding(8, 6, 8, 3) };
+        body.Controls.Add(columns);
         var statusBar = new StatusStrip();
         statusBar.Items.Add(status);
         Controls.Add(body);
@@ -142,11 +164,10 @@ internal sealed partial class EditorForm : Form
         overview.PositionChanged += (time, final) => Scrub(time, final, overviewDrag: true);
         detail.PositionChanged += (time, final) => Scrub(time, final, overviewDrag: false);
         detail.BoundChanged += (isStart, time) => (isStart ? start : end).Text = VideoTools.Stamp(time);
-        detail.RangeMoved += (from, to) =>
-        {
-            start.Text = VideoTools.Stamp(from);
-            end.Text = VideoTools.Stamp(to);
-        };
+        detail.RangeMoved += SetSelection;
+        overview.RangeMoved += SetSelection;
+        overview.AddToMontageRequested += range => AddMontagePart(range);
+        detail.AddToMontageRequested += range => AddMontagePart(range);
         timer.Tick += (_, _) => Tick();
         geometryTimer.Tick += async (_, _) => await Guard(FetchPreviewFrameAsync);
         previewSwitch.CheckedChanged += (_, _) =>
@@ -316,6 +337,7 @@ internal sealed partial class EditorForm : Form
         token.ThrowIfCancellationRequested();
         var newCrops = CropsForSource(loaded);
         nint videoWindow = video.Handle;
+        StopMontagePlayback();
         switchingSource = true;
         timer.Stop();
         try
@@ -354,6 +376,13 @@ internal sealed partial class EditorForm : Form
                 : activeScene is not null ? new Size(activeScene.SourceWidth, activeScene.SourceHeight) : SizeOf(loaded);
             backgroundRegion = SavedScene.Scale(crop, oldSize, SizeOf(loaded));
         }
+        if (!string.Equals(source?.Path, loaded.Path, StringComparison.OrdinalIgnoreCase))
+        {
+            montage.Items.Clear();
+            montage.Playhead = null;
+            montage.SelectedIndex = -1;
+            UpdateMontage();
+        }
         source = loaded;
         ClearEditHistory();
         position = 0;
@@ -383,6 +412,12 @@ internal sealed partial class EditorForm : Form
     {
         if (source is null || switchingSource)
             return;
+        if (playingMontageIndex >= 0)
+        {
+            PlayMontage();
+            ActiveControl = null;
+            return;
+        }
         stopAt = null;
         if (player!.IsPlaying)
         {
@@ -394,10 +429,12 @@ internal sealed partial class EditorForm : Form
         ActiveControl = null;
     }
 
-    private void Seek(double seconds)
+    private void Seek(double seconds, bool keepMontage = false)
     {
         if (source is null || switchingSource)
             return;
+        if (!keepMontage)
+            StopMontagePlayback();
         scrubbing = false;
         double target = Math.Clamp(seconds, 0, Math.Max(0, source.Duration - 0.02));
         if (player!.Time < 0)
@@ -420,10 +457,11 @@ internal sealed partial class EditorForm : Form
         if (deferredSeek is double target)
         {
             deferredSeek = null;
-            Seek(target);
+            Seek(target, keepMontage: playingMontageIndex >= 0);
             return;
         }
-        if (scrubbing || Environment.TickCount64 < seekUntil && Math.Abs(actual - position) > 0.45)
+        double seekTolerance = playingMontageIndex >= 0 ? Math.Max(.45, montage.Items[playingMontageIndex].Speed * .09) : .45;
+        if (scrubbing || Environment.TickCount64 < seekUntil && Math.Abs(actual - position) > seekTolerance)
             return;
         seekUntil = 0;
         UpdatePosition(actual);
@@ -432,6 +470,8 @@ internal sealed partial class EditorForm : Form
             previewFrameTime = actual;
             RefreshSpeechPreview();
         }
+        if (playingMontageIndex >= 0)
+            AdvanceMontage(actual);
         if (stopAt is double endTime && actual >= endTime)
         {
             player.Pause(true);
@@ -444,7 +484,7 @@ internal sealed partial class EditorForm : Form
             long now = Environment.TickCount64;
             nextPlaybackPreview = Math.Max(nextPlaybackPreview + PlaybackPreviewIntervalMs, now + 1);
             if (requestedFrame is null || requestedDuringPlayback)
-                RequestPreviewFrame(actual, duringPlayback: true);
+                RequestPreviewFrame(position, duringPlayback: true);
         }
     }
 
@@ -525,9 +565,14 @@ internal sealed partial class EditorForm : Form
     private Clip ReadClip()
     {
         var (input, from, to) = ReadBounds();
+        return CreateClip(input, from, to);
+    }
+
+    private Clip CreateClip(SourceVideo input, double from, double to)
+    {
         return new Clip(input, from, to, ReadRegions(input), layout, captions.ToArray(), hiddenLayers, background, backgroundRegion, CurrentSpeech(input),
             logoPath is not null && (hiddenLayers & (1 << VideoTools.LogoLayer)) == 0
-                ? new SavedLogo(logoPath, SceneBox.FromRectangle(logoPosition)) : null, subtitlePosition);
+                ? new SavedLogo(logoPath, SceneBox.FromRectangle(logoPosition)) : null, subtitlePosition, Frames: layerFrames);
     }
 
     private Rectangle[] ReadRegions(SourceVideo input) =>
@@ -641,7 +686,9 @@ internal sealed partial class EditorForm : Form
 
     private async Task ExportAsync()
     {
-        var clip = ReadClip();
+        var parts = montage.Items.ToArray();
+        var input = source ?? throw new InvalidOperationException("Сначала откройте запись");
+        var clip = parts.Length == 0 ? ReadClip() : CreateClip(input, parts[0].Range.Start, parts[0].Range.End);
         using var dialog = new SaveFileDialog { Filter = "Видео MP4|*.mp4", DefaultExt = "mp4",
             FileName = $"{Path.GetFileNameWithoutExtension(clip.Source.Path)}_{(int)clip.Start}.mp4" };
         if (dialog.ShowDialog(this) != DialogResult.OK)
@@ -650,7 +697,11 @@ internal sealed partial class EditorForm : Form
             throw new IOException("Выберите путь, отличный от исходника");
         await WorkAsync("Экспорт MP4…", async token =>
         {
-            await VideoTools.ExportAsync(clip, dialog.FileName, token);
+            if (parts.Length == 0)
+                await VideoTools.ExportAsync(clip, dialog.FileName, token);
+            else
+                await VideoTools.ExportMontageAsync(clip, parts, dialog.FileName, token,
+                    (done, total) => status.Text = $"Экспорт монтажа · {done}/{total}");
             status.Text = $"Готово · {dialog.FileName}";
             RecordExport(Path.GetFullPath(dialog.FileName));
         });

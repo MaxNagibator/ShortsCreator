@@ -12,6 +12,9 @@ internal sealed class TimelineBar : Control
     private (double Left, double Right)? highlightedWindow;
     private bool? editingStart;
     private bool dragging;
+    private Point pressPoint;
+    private bool selectingRange;
+    private SourceRange? dropRange;
     private (int X, double Start, double End)? movingRange;
 
     public TimelineBar(bool draggableBounds)
@@ -22,11 +25,21 @@ internal sealed class TimelineBar : Control
         ForeColor = Color.WhiteSmoke;
         SetStyle(ControlStyles.Selectable, true);
         TabStop = true;
+        var menu = new ContextMenuStrip();
+        menu.Items.Add("Добавить в монтаж", null, (_, _) =>
+        {
+            if (start is double from && end is double to && to > from)
+                AddToMontageRequested?.Invoke(new SourceRange(from, to));
+        });
+        menu.Opening += (_, e) => e.Cancel = !IsInsideRange(PointToClient(MousePosition));
+        ContextMenuStrip = menu;
+        Disposed += (_, _) => menu.Dispose();
     }
 
     public event Action<double, bool>? PositionChanged;
     public event Action<bool, double>? BoundChanged;
     public event Action<double, double>? RangeMoved;
+    public event Action<SourceRange>? AddToMontageRequested;
 
     public void SetDuration(double length)
     {
@@ -109,6 +122,11 @@ internal sealed class TimelineBar : Control
         Capture = true;
         editingStart = null;
         movingRange = null;
+        selectingRange = false;
+        dropRange = null;
+        pressPoint = e.Location;
+        if (!draggableBounds && IsInsideRange(e.Location) && start is double a0 && end is double b0)
+            dropRange = new SourceRange(a0, b0);
         if (draggableBounds)
         {
             float startDistance = start is double a && ContainsTime(a) ? Math.Abs(X(a) - e.X) : float.PositiveInfinity;
@@ -120,15 +138,33 @@ internal sealed class TimelineBar : Control
             else if (IsInsideRange(e.Location) && start is double from && end is double to)
                 movingRange = (e.X, from, to);
         }
-        if (editingStart is null && movingRange is null)
-            PositionChanged?.Invoke(TimeAt(e.X), false);
     }
 
     protected override void OnMouseMove(MouseEventArgs e)
     {
         base.OnMouseMove(e);
-        if (dragging)
-            Drag(e.X, false);
+        if (dragging && editingStart is null && movingRange is null)
+        {
+            if (dropRange is { } range && e.Y >= Height)
+            {
+                dragging = false;
+                dropRange = null;
+                Capture = false;
+                DoDragDrop(range.DragData(), DragDropEffects.Copy);
+                return;
+            }
+            int horizontal = Math.Abs(e.X - pressPoint.X);
+            int vertical = Math.Abs(e.Y - pressPoint.Y);
+            if (dropRange is not null && horizontal >= 10 && horizontal > vertical + 6)
+                dropRange = null;
+            if (dropRange is null && (selectingRange || horizontal >= 4))
+            {
+                selectingRange = true;
+                SelectRange(e.X);
+            }
+        }
+        else if (dragging)
+            ApplyBoundDrag(e.X);
         Cursor = movingRange is not null || !dragging && IsInsideRange(e.Location)
             ? Cursors.SizeWE : Cursors.Default;
     }
@@ -138,7 +174,15 @@ internal sealed class TimelineBar : Control
         base.OnMouseUp(e);
         if (e.Button == MouseButtons.Left && dragging)
         {
-            Drag(e.X, true);
+            if (editingStart is not null || movingRange is not null)
+                ApplyBoundDrag(e.X);
+            else if (selectingRange)
+            {
+                SelectRange(e.X);
+                PositionChanged?.Invoke(TimeAt(Math.Min(e.X, pressPoint.X)), true);
+            }
+            else
+                PositionChanged?.Invoke(TimeAt(e.X), true);
             dragging = false;
             Capture = false;
             editingStart = null;
@@ -152,20 +196,25 @@ internal sealed class TimelineBar : Control
         if (!Capture && dragging)
         {
             dragging = false;
-            if (editingStart is null && movingRange is null)
-                PositionChanged?.Invoke(position, true);
             editingStart = null;
             movingRange = null;
         }
     }
 
-    private bool IsInsideRange(Point point) => draggableBounds && right > left
+    private bool IsInsideRange(Point point) => right > left
         && point.Y >= 4 && point.Y < Height - 19
         && start is double from && end is double to && to > from
         && from >= 0 && to <= Math.Round(duration, 3)
         && point.X > X(from) && point.X < X(to);
 
-    private void Drag(int x, bool final)
+    private void SelectRange(int x)
+    {
+        double a = TimeAt(pressPoint.X);
+        double b = TimeAt(x);
+        RangeMoved?.Invoke(Math.Min(a, b), Math.Max(a, b));
+    }
+
+    private void ApplyBoundDrag(int x)
     {
         double time = TimeAt(x);
         if (movingRange is { } range)
@@ -177,7 +226,6 @@ internal sealed class TimelineBar : Control
         }
         else if (editingStart is bool from)
             BoundChanged?.Invoke(from, time);
-        else
-            PositionChanged?.Invoke(time, final);
+
     }
 }

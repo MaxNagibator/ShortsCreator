@@ -15,10 +15,10 @@ internal sealed record SceneBox(int X, int Y, int Width, int Height)
 }
 
 internal sealed record SavedCaption(string Text, string FontName, int PixelSize, string Theme, int Alignment,
-    int? X, int? Y, bool Visible);
+    int? X, int? Y, bool Visible, LayerFrame? Frame = null);
 
 internal sealed record SavedScene(string Name, int SourceWidth, int SourceHeight,
-    SceneBox[] Crops, SceneBox[] Layout, int HiddenLayers = 0, int? CaptionX = null, int? CaptionY = null, SceneBox? Background = null, SceneBox? BackgroundRegion = null, SavedCaption[]? Captions = null, SavedLogo? Logo = null, int? SubtitleX = null, int? SubtitleY = null)
+    SceneBox[] Crops, SceneBox[] Layout, int HiddenLayers = 0, int? CaptionX = null, int? CaptionY = null, SceneBox? Background = null, SceneBox? BackgroundRegion = null, SavedCaption[]? Captions = null, SavedLogo? Logo = null, int? SubtitleX = null, int? SubtitleY = null, LayerFrame[]? Frames = null)
 {
     public Rectangle[] CropsFor(Size size) => Crops.Select(c => Scale(c.ToRectangle(),
         new Size(SourceWidth, SourceHeight), size)).ToArray();

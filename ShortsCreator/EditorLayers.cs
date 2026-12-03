@@ -19,6 +19,13 @@ internal sealed partial class EditorForm
         layerList.Items.Add("Логотип", true);
         layerList.Items.Add("Субтитры", true);
         settings.Controls.Add(layerList);
+        var shortsGuide = new CheckBox { Text = "Маска YouTube Shorts", AutoSize = true };
+        shortsGuide.CheckedChanged += (_, _) =>
+        {
+            preview.ShowShortsGuide = shortsGuide.Checked;
+            preview.Invalidate();
+        };
+        settings.Controls.Add(shortsGuide);
         AddLayerMenu();
         RebuildCaptionRows(-1);
         layerList.ItemCheck += (_, e) =>
@@ -125,6 +132,8 @@ internal sealed partial class EditorForm
         settings.Controls.Add(captionProperties);
         settings.Controls.Add(cropProperties);
         settings.Controls.Add(logoProperties);
+        frameProperties = CreateFrameProperties();
+        settings.Controls.Add(frameProperties);
         UpdateLayerProperties();
     }
 
@@ -137,6 +146,7 @@ internal sealed partial class EditorForm
         cropProperties.Visible = source is not null && index >= 0 && index <= VideoTools.BackgroundLayer;
         logoProperties.Visible = index == VideoTools.LogoLayer;
         RefreshCropProperties();
+        RefreshFrameProperties();
     }
 
     private void EditLayerProperties()
@@ -164,9 +174,10 @@ internal sealed partial class EditorForm
             next = current with { SubtitlePosition = SpeechTrack.DefaultPosition.Location };
         else if (index >= VideoTools.FirstCaptionLayer)
         {
-            var positions = current.CaptionPositions.ToArray();
-            positions[index - VideoTools.FirstCaptionLayer] = null;
-            next = current with { CaptionPositions = positions };
+            var styles = current.CaptionStyles.ToArray();
+            int slot = index - VideoTools.FirstCaptionLayer;
+            styles[slot] = styles[slot] with { Position = null };
+            next = current with { CaptionStyles = styles };
         }
         else
         {
@@ -195,6 +206,7 @@ internal sealed partial class EditorForm
 
     private void SetPreviewLayers()
     {
+        preview.Frames = layerFrames;
         preview.BackgroundRegion = backgroundRegion;
         preview.UpdateCaptions(captions);
         var visible = layout.Select((box, i) => (hiddenLayers & (1 << i)) == 0 ? box : Rectangle.Empty);

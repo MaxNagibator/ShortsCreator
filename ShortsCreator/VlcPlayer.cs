@@ -69,6 +69,11 @@ internal sealed class VlcPlayer : IDisposable
     private static extern int libvlc_video_take_snapshot(nint player, uint index,
         [MarshalAs(UnmanagedType.LPUTF8Str)] string path, uint width, uint height);
 
+    public bool SetRate(double rate) => libvlc_media_player_set_rate(player, (float)rate) == 0;
+
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    private static extern int libvlc_media_player_set_rate(nint player, float rate);
+
     public void Play()
     {
         if (libvlc_media_player_play(player) != 0)

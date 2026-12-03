@@ -2,7 +2,8 @@
 
 internal sealed partial class EditorForm
 {
-    private record Geometry(Rectangle[] Crops, Rectangle[] Layout, Point?[] CaptionPositions, Rectangle Background, Rectangle? BackgroundRegion, Rectangle LogoPosition, Point SubtitlePosition);
+    private record CaptionGeometry(Point? Position, LayerFrame? Frame);
+    private record Geometry(Rectangle[] Crops, Rectangle[] Layout, CaptionGeometry[] CaptionStyles, Rectangle Background, Rectangle? BackgroundRegion, Rectangle LogoPosition, Point SubtitlePosition, LayerFrame[] Frames);
 
     private readonly ComboBox scenes = new() { Dock = DockStyle.Top, DropDownStyle = ComboBoxStyle.DropDownList };
     private readonly SceneStore sceneStore;
@@ -102,6 +103,7 @@ internal sealed partial class EditorForm
         }
         SetHiddenLayers(mask);
         LoadSceneCaptions(activeScene);
+        layerFrames = LayerFrame.Normalize(activeScene?.Frames);
         LoadLogo(activeScene?.Logo);
         subtitlePosition = activeScene is { SubtitleX: int subtitleX, SubtitleY: int subtitleY }
             ? VideoTools.ClampLayerPosition(new Point(subtitleX, subtitleY), SpeechTrack.DefaultPosition.Size, keepInside: true)
@@ -111,7 +113,7 @@ internal sealed partial class EditorForm
         else
         {
             var size = SizeOf(source);
-            ApplyGeometry(new Geometry(activeScene?.CropsFor(size) ?? DefaultCrops(size), nextLayout, CaptionPositions(), background, backgroundRegion, logoPosition, subtitlePosition));
+            ApplyGeometry(new Geometry(activeScene?.CropsFor(size) ?? DefaultCrops(size), nextLayout, CaptionStyles(), background, backgroundRegion, logoPosition, subtitlePosition, layerFrames));
         }
         ClearEditHistory();
         status.Text = $"Сцена · {activeScene?.Name ?? "Стандартная"}";
@@ -132,7 +134,7 @@ internal sealed partial class EditorForm
             BackgroundRegion: backgroundRegion is Rectangle crop ? SceneBox.FromRectangle(crop) : null,
             Captions: captions.Select(StoreCaption).ToArray(),
             Logo: logoPath is null ? null : new SavedLogo(logoPath, SceneBox.FromRectangle(logoPosition)),
-            SubtitleX: subtitlePosition.X, SubtitleY: subtitlePosition.Y);
+            SubtitleX: subtitlePosition.X, SubtitleY: subtitlePosition.Y, Frames: layerFrames);
         var items = sceneStore.Save(scene);
         activeScene = scene;
         PopulateScenes(items);
@@ -168,9 +170,9 @@ internal sealed partial class EditorForm
         return result;
     }
 
-    private Point?[] CaptionPositions() => captions.Select(item => item.Position).ToArray();
+    private CaptionGeometry[] CaptionStyles() => captions.Select(item => new CaptionGeometry(item.Position, item.Frame)).ToArray();
 
-    private Geometry CurrentGeometry(SourceVideo input) => new(ReadRegions(input), layout, CaptionPositions(), background, backgroundRegion, logoPosition, subtitlePosition);
+    private Geometry CurrentGeometry(SourceVideo input) => new(ReadRegions(input), layout, CaptionStyles(), background, backgroundRegion, logoPosition, subtitlePosition, layerFrames);
 
     private void EditZone(int index, Rectangle box, Rectangle? crop)
     {
@@ -210,9 +212,10 @@ internal sealed partial class EditorForm
                 return;
             undo.Push(current);
             redo.Clear();
-            var positions = current.CaptionPositions.ToArray();
-            positions[index - VideoTools.FirstCaptionLayer] = box.Location;
-            ApplyGeometry(current with { CaptionPositions = positions });
+            var styles = current.CaptionStyles.ToArray();
+            int slot = index - VideoTools.FirstCaptionLayer;
+            styles[slot] = styles[slot] with { Position = box.Location };
+            ApplyGeometry(current with { CaptionStyles = styles });
             return;
         }
         if (current.Layout[index] == box && (crop is null || crop == current.Crops[index]))
@@ -225,7 +228,7 @@ internal sealed partial class EditorForm
             nextCrops[index] = trimmed;
         undo.Push(current);
         redo.Clear();
-        ApplyGeometry(new Geometry(nextCrops, nextLayout, CaptionPositions(), background, backgroundRegion, logoPosition, subtitlePosition));
+        ApplyGeometry(new Geometry(nextCrops, nextLayout, CaptionStyles(), background, backgroundRegion, logoPosition, subtitlePosition, layerFrames));
     }
 
     private void MoveOrSeek(int x, int y)
@@ -261,13 +264,15 @@ internal sealed partial class EditorForm
         layout = geometry.Layout;
         WriteCrops(geometry.Crops);
         for (int i = 0; i < captions.Count; i++)
-            captions[i] = captions[i] with { Position = geometry.CaptionPositions[i] };
+            captions[i] = captions[i] with { Position = geometry.CaptionStyles[i].Position, Frame = geometry.CaptionStyles[i].Frame };
         background = geometry.Background;
         logoPosition = geometry.LogoPosition;
         subtitlePosition = geometry.SubtitlePosition;
+        layerFrames = geometry.Frames;
         backgroundRegion = geometry.BackgroundRegion;
         preview.Regions = geometry.Crops;
         RefreshCropProperties();
+        RefreshFrameProperties();
         SchedulePreviewRefresh();
     }
 

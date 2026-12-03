@@ -97,6 +97,8 @@ internal sealed class LayoutPreview : PictureBox
 
     public Rectangle[] Zones { get; set; } = VideoTools.DefaultLayout();
     public Bitmap? Logo { get; set; }
+    public LayerFrame[] Frames { get; set; } = LayerFrame.Defaults();
+    public bool ShowShortsGuide { get; set; }
     public Size SourceFrameSize { get; set; }
     public Rectangle? BackgroundRegion { get; set; }
     public Rectangle[] Regions { get; set; } = [];
@@ -417,6 +419,7 @@ internal sealed class LayoutPreview : PictureBox
             var state = g.Save();
             g.SetClip(image, System.Drawing.Drawing2D.CombineMode.Intersect);
             g.FillRectangle(Brushes.Black, image);
+            float frameScale = (float)image.Width / VideoTools.OutputSize.Width;
             g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.Bilinear;
             for (int layer = -1; layer < Zones.Length; layer++)
             {
@@ -432,15 +435,21 @@ internal sealed class LayoutPreview : PictureBox
                     var regionOfBackground = moving && crop is Rectangle trimmedBackground
                         ? trimmedBackground : BackgroundRegion ?? new Rectangle(Point.Empty, SourceFrameSize);
                     var fullFrame = ScreenBounds(Fit(layerBox, regionOfBackground.Size), image);
-                    g.DrawImage(source, fullFrame, ToBitmapRegion(regionOfBackground, source.Size), GraphicsUnit.Pixel);
-                    using var foregroundShade = new SolidBrush(Color.FromArgb(89, Color.Black));
-                    g.FillRectangle(foregroundShade, fullFrame);
+                    Frames[i].Paint(g, fullFrame, frameScale, () =>
+                    {
+                        g.DrawImage(source, fullFrame, ToBitmapRegion(regionOfBackground, source.Size), GraphicsUnit.Pixel);
+                        using var foregroundShade = new SolidBrush(Color.FromArgb(89, Color.Black));
+                        g.FillRectangle(foregroundShade, fullFrame);
+                    });
                     continue;
                 }
                 if (i == VideoTools.LogoLayer)
                 {
                     if (Logo is { } logo)
-                        g.DrawImage(logo, ScreenBounds(Fit(layerBox, logo.Size), image));
+                    {
+                        var targetLogo = ScreenBounds(Fit(layerBox, logo.Size), image);
+                        Frames[i].Paint(g, targetLogo, frameScale, () => g.DrawImage(logo, targetLogo));
+                    }
                     continue;
                 }
                 if (i >= VideoTools.FirstCaptionLayer)
@@ -451,9 +460,8 @@ internal sealed class LayoutPreview : PictureBox
                 }
                 var region = moving && crop is Rectangle trimmed ? trimmed : Regions[i];
                 var target = ScreenBounds(Fit(layerBox, region.Size), image);
-                g.DrawImage(source, target, ToBitmapRegion(region, source.Size), GraphicsUnit.Pixel);
-                if (i is 1 or 2)
-                    g.DrawRectangle(Pens.Gray, target.X, target.Y, target.Width, target.Height);
+                Frames[i].Paint(g, target, frameScale,
+                    () => g.DrawImage(source, target, ToBitmapRegion(region, source.Size), GraphicsUnit.Pixel));
             }
             int speechLayer = VideoTools.SubtitlesLayer;
             if (speechBitmap is not null && speechLayer < Zones.Length && !Zones[speechLayer].IsEmpty)
@@ -461,6 +469,8 @@ internal sealed class LayoutPreview : PictureBox
                 var speechBox = dragging && selected == speechLayer ? destination : Zones[speechLayer];
                 g.DrawImage(speechBitmap, ScreenBounds(speechBox, image));
             }
+            if (ShowShortsGuide)
+                ShortsGuide.Paint(g, image);
             g.Restore(state);
         }
         if (selected < 0 || image.IsEmpty)
